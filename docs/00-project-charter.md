@@ -1,0 +1,74 @@
+# Project Charter: Storefront — Inventory Platform
+
+**Document ID:** `DOC-00`  
+**Phase:** Phase 0 — Project Discovery and Blueprint  
+**Status:** Draft for Review  
+**Repository:** `https://github.com/deepanshu6s/Storefront.git` (`master`)
+
+---
+
+## 1. Executive Summary
+
+**Storefront: Inventory Platform** is a production-oriented, full-stack, multi-vendor marketplace with a concurrent-safe inventory management system. Unlike single-merchant storefronts, Storefront enables independent vendors to onboard, operate isolated storefronts, manage SKUs and stock levels, and fulfill their own portion of multi-vendor customer checkouts—while providing customers a unified shopping cart and checkout experience, and giving administrators marketplace-wide governance, moderation, and audit visibility.
+
+This project prioritizes **data integrity, financial correctness, security, and maintainability** over rapid prototyping.
+
+---
+
+## 2. Project Objectives & Engineering Outcomes
+
+| ID | Outcome | Measurable Target |
+|---|---|---|
+| **OBJ-1** | Multi-vendor marketplace | Three distinct roles (Customer, Vendor, Admin) with strict backend/DB isolation |
+| **OBJ-2** | Concurrent-safe inventory | Zero negative stock and zero overselling under concurrent checkout load using PostgreSQL transactions and row-level locking (`SELECT ... FOR UPDATE`) |
+| **OBJ-3** | Structured REST API | Modular TypeScript/Express.js API with Zod/schema validation, consistent error envelopes, and OpenAPI documentation |
+| **OBJ-4** | Stripe payment lifecycle | Server-side amount calculation, raw-body webhook signature verification, and idempotent event processing |
+| **OBJ-5** | Redis catalog caching | Cache-aside pattern with stampede protection; **≥ 20% average latency reduction** measured against a reproducible pre-cache baseline |
+| **OBJ-6** | Containerization | Multi-stage Docker builds, non-root runtime users, health checks, and Compose environments for dev/test/prod |
+| **OBJ-7** | AWS deployment | EC2 (app host), RDS PostgreSQL (private subnet), S3 (private bucket + presigned uploads / CloudFront or presigned reads) |
+| **OBJ-8** | CI/CD automation | GitHub Actions pipeline with lint, typecheck, unit/integration/concurrency tests, Docker build, and OIDC-based AWS deployment |
+| **OBJ-9** | Distinctive UI/UX | Editorial commerce storefront + operations consoles built on the *Seashell Garnet Afternoon* palette and WCAG 2.2 AA standards |
+
+---
+
+## 3. Mandatory Technology Stack
+
+No core technology in this table may be substituted without explicit stakeholder approval:
+
+| Layer | Technology | Rationale / Notes |
+|---|---|---|
+| Frontend | **React.js** + **TypeScript** | Component modularity, strict API contract typing |
+| Backend Runtime | **Node.js** (Active LTS) | Unified TS/JS ecosystem, mature async I/O |
+| Backend Framework | **Express.js** | Explicit middleware pipeline, raw-body webhook support |
+| Primary Database | **PostgreSQL** | ACID transactions, `SELECT ... FOR UPDATE`, check constraints |
+| Caching | **Redis** | Sub-millisecond cache-aside catalog reads, TTL & lock primitives |
+| Payments | **Stripe** | PaymentIntents, idempotent webhooks, optional Connect payouts |
+| Containerization | **Docker** | Reproducible dev, test, and production parity |
+| Cloud Infrastructure | **AWS (EC2, RDS, S3)** | Managed relational DB, durable object storage, controlled compute |
+| CI/CD | **GitHub Actions** | Automated quality gates, test suites, OIDC AWS auth |
+
+### Explicitly Excluded Complexity
+Microservices, Kubernetes, Kafka, GraphQL, and Firebase are **out of scope**. The backend follows a **modular monolith** architecture with clear domain boundaries.
+
+---
+
+## 4. Non-Negotiable Working Philosophy
+
+1. **Correctness over speed:** Every feature requires frontend integration, backend logic, DB persistence, validation, authorization, error handling, and automated tests.
+2. **No fake functionality:** No placeholder buttons, static metrics masquerading as live data, hardcoded payment success, or simulated inventory updates.
+3. **Database as source of truth:** Redis never acts as the authority for inventory availability or order state.
+4. **Explicit decision-making:** Unresolved architectural or business trade-offs are documented in [11-open-decisions-and-risk-register.md](11-open-decisions-and-risk-register.md) rather than silently assumed.
+5. **Strict Git discipline:** Preserve `.git`, stay on `master`, commit at validated checkpoints, never force-push or commit secrets.
+
+---
+
+## 5. Stakeholders & Governance
+
+- **Project Owner / Lead:** Defines business rules, approves open architectural decisions, and authorizes any paid AWS provisioning.
+- **Engineering / Architecture (AI Agent):** Executes phased design, implementation, testing, documentation, and verification under strict phase gates.
+
+---
+
+## 6. Phase 0 Exit Criteria
+
+Phase 0 concludes when all 13 planning documents in `docs/` are authored, cross-checked for internal consistency, validated against the Master Project Brief, committed, and pushed to `origin master`. **No application code, packages, migrations, or cloud resources are created in Phase 0.**
