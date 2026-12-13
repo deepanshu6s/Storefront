@@ -1,64 +1,89 @@
-# DevOps, Docker, AWS & CI/CD Architecture: Storefront — Inventory Platform
+# DevOps, Windows 10 Dev Environment, AWS & CI/CD Architecture
 
 **Document ID:** `DOC-09`  
-**Phase:** Phase 0 — Project Discovery and Blueprint  
-**Status:** Draft for Review *(No paid AWS infrastructure provisioned in Phase 0)*
+**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
+**Status:** Refined Blueprint *(No paid AWS infrastructure provisioned in Phase 0.1)*
 
 ---
 
-## 1. Docker Strategy
+## 1. Local Development Environment (Windows 10 + PowerShell)
 
-### Environments
-1. **`docker-compose.yml` (Development):** PostgreSQL 16, Redis 7, Backend (hot-reload), Frontend (Vite dev server), optional Stripe CLI container for local webhook forwarding.
-2. **`docker-compose.test.yml` (CI / Integration):** Ephemeral PostgreSQL + Redis on tmpfs for fast, isolated integration and concurrency test runs.
-3. **`docker-compose.prod.yml` (EC2 Production):** Nginx reverse proxy (TLS termination + static React bundle serving + `/api` & `/webhooks` proxy to Express), Express Backend container, Redis container (or ElastiCache; see Section 2).
+The primary development environment is **Windows 10** using **PowerShell** (`master` branch in Git). Production Docker containers remain Linux-based (`node:22-slim`).
+
+### Prerequisites
+- **Node.js 22 LTS** (matching production `node:22-slim`).
+- **Docker Desktop for Windows** (with **WSL2** backend enabled where supported by the host machine).
+- **Git for Windows** + **GitHub** (`master` branch).
+- **Cross-platform npm scripts:** Root/workspace `package.json` scripts avoid POSIX-only shell syntax (`rm -rf`, `&&` assumptions in PowerShell 5.1) by using Node/cross-platform tooling.
+
+### Standard Windows PowerShell Commands
+```powershell
+# 1. Check repository & branch status
+git status
+
+# 2. Install workspace dependencies
+npm ci
+
+# 3. Start local Docker services (PostgreSQL 16 + Redis 7) & dev servers
+docker compose up -d postgres redis
+npm run dev
+
+# 4. Run database migrations (node-pg-migrate)
+npm run migrate:up --workspace=server
+
+# 5. Run unit, integration, and concurrency tests
+npm test
+
+# 6. Build frontend and backend TypeScript bundles
+npm run build
+```
+
+---
+
+## 2. Docker Strategy (Linux Containers)
+
+1. **`docker-compose.yml` (Development):** PostgreSQL 16, Redis 7.4 (or 7.2+), Express 5 Backend, React Vite Frontend, optional Stripe CLI container for local webhook forwarding.
+2. **`docker-compose.test.yml` (CI / Integration):** Ephemeral PostgreSQL + Redis on `tmpfs` for isolated integration and concurrency runs.
+3. **`docker-compose.prod.yml` (EC2 Production):** Nginx reverse proxy (TLS termination + static React bundle + `/api/v1` & `/api/v1/webhooks/stripe` proxy), Express Backend container, and **Dockerized Redis** (`maxmemory 256mb`, `maxmemory-policy allkeys-lru`, `restart: unless-stopped`).
 
 ### Production Dockerfile Best Practices
-- **Multi-stage builds:** Stage 1 (`builder`) installs all deps and compiles TypeScript (`tsc` / Vite); Stage 2 (`deps`) runs `npm ci --omit=dev`; Stage 3 (`production`) uses `node:22-slim` (or `node:24-slim`), copies only `dist/` and production `node_modules`.
-- **Non-root execution:** `USER node` with `--chown=node:node` on copied artifacts.
-- **Signal handling:** `CMD ["node", "dist/server.js"]` directly as PID 1 (no `npm start` wrapper) for clean `SIGTERM` graceful shutdown.
-- **Health checks:** `HEALTHCHECK` hitting `/health/live`.
+- **Multi-stage builds:** Stage 1 (`builder`) installs deps and compiles TypeScript; Stage 2 (`deps`) runs `npm ci --omit=dev`; Stage 3 (`production`) uses **`node:22-slim`**, copies `dist/` and production `node_modules`.
+- **Non-root & Signals:** `USER node`, `CMD ["node", "dist/server.js"]` as PID 1 for clean `SIGTERM` shutdown, `HEALTHCHECK` on `/health/live`.
 - **`.dockerignore`:** Excludes `node_modules`, `.git`, `.env*`, `dist`, `coverage`.
 
 ---
 
-## 2. AWS Deployment Architecture
+## 3. Progressive AWS Deployment Architecture & Cost Protection
+
+> **AWS Cost Protection Rule:** **Zero** paid AWS resources (EC2, RDS, S3, CloudFront, ECR) may be provisioned without explicit Project Owner authorization. Single-EC2 + Dockerized Redis is a **cost-controlled portfolio deployment** and is **not** a highly available (HA) or fault-tolerant production architecture.
 
 ```mermaid
 flowchart TB
     USER["Users / Browsers"] -->|HTTPS 443| ALB_NGINX["EC2 (Nginx Reverse Proxy + TLS)"]
+    USER -->|Catalog Images HTTPS| CF["Amazon CloudFront (OAC)"]
+    CF -->|OAC Private Read| S3[("Amazon S3 Private Bucket")]
     ALB_NGINX -->|Static Assets| FE["React Production Build"]
-    ALB_NGINX -->|/api/* & /webhooks/*| BE["Express Backend Container"]
+    ALB_NGINX -->|/api/v1/* & /webhooks/*| BE["Express Backend Container"]
     BE -->|Private Subnet 5432| RDS[("Amazon RDS PostgreSQL")]
-    BE -->|Local / VPC 6379| REDIS[("Redis")]
-    BE -->|IAM Instance Profile| S3[("Amazon S3 Private Bucket")]
-    USER <-->|HTTPS Presigned URLs| S3
+    BE -->|Localhost 6379| REDIS[("Dockerized Redis on EC2")]
+    BE -->|IAM Instance Profile| S3
+    USER -->|Presigned PUT Upload| S3
 ```
 
-### Component Design
-- **EC2 (Application Host):** Placed in public subnet (or behind ALB if added later), Security Group allows `80/443` from `0.0.0.0/0` and `22` restricted (or SSM Session Manager with no SSH port open).
-- **RDS PostgreSQL:** Placed in **private subnet** (`PubliclyAccessible = false`). Security Group allows port `5432` **only** from the EC2 Security Group. Automated daily backups + Multi-AZ option for production.
-- **Amazon S3 (Private Bucket):**
-  - Block All Public Access = **ON**.
-  - Bucket Policy enforces `aws:SecureTransport = true` (HTTPS only).
-  - **Uploads:** Backend generates short-lived (5–10 min) Presigned POST/PUT URLs using EC2 IAM Instance Role (`s3:PutObject` scoped to `stores/*` and `products/*`).
-  - **Reads:** Either short-lived Presigned GET URLs or Amazon CloudFront with Origin Access Control (OAC) for cached public catalog images (see Open Decisions `DOC-11`).
-- **Redis Hosting Trade-off (Container on EC2 vs. AWS ElastiCache):**
-  - *Initial Deployment Recommendation:* Run Redis as a **container on the EC2 host** (with `maxmemory` and `allkeys-lru` policy). Avoids ~$15–$50/month ElastiCache cost and VPC subnet complexity while keeping sub-millisecond localhost latency.
-  - *Scale-up Path:* Migrate to Amazon ElastiCache when scaling beyond a single EC2 instance.
+### Component Design & Least-Privilege IAM
+- **EC2 (Single App Host):** Public subnet behind Security Group (`80/443` from `0.0.0.0/0`; SSM Session Manager preferred over SSH `22`). Hosts Nginx, Express, and Dockerized Redis (shares EC2 CPU/RAM; not zero-cost).
+- **RDS PostgreSQL:** Private subnet (`PubliclyAccessible = false`), Security Group allows `5432` **only** from EC2 Security Group.
+- **Amazon S3 (Private Bucket) + CloudFront OAC (`OD-06`):**
+  - `Block All Public Access = ON`; Bucket Policy enforces `aws:SecureTransport = true` and grants `s3:GetObject` **only** to the CloudFront Distribution ARN via **Origin Access Control (OAC)**.
+  - **Uploads:** Backend generates short-lived (5–10 min) Presigned PUT URLs using EC2 IAM Instance Role (`s3:PutObject` scoped to `stores/*` and `products/*`), never exposing permanent credentials to the browser.
+- **Redis Hosting (`OD-07`):** Dockerized Redis on EC2 (`maxmemory`, `allkeys-lru`) for cache-only data; `/health/ready` reports Redis as `degraded` if unavailable while catalog falls back to PostgreSQL. Scale-up path: Amazon ElastiCache.
+- **Secrets & Startup Guard:** Secrets injected via AWS SSM Parameter Store / Secrets Manager. Express startup fails fast if `NODE_ENV=production` and `PAYMENT_PROVIDER=mock` or Stripe keys are missing.
 
 ---
 
-## 3. GitHub Actions CI/CD Pipeline
+## 4. Progressive GitHub Actions CI/CD Pipeline
 
-### Workflow 1: Continuous Integration (`ci.yml` on PR & push to `master`)
-1. `actions/checkout@v4` & `actions/setup-node@v4` (with `npm` cache).
-2. `npm ci` (workspace/backend/frontend).
-3. Lint (`eslint`) & Typecheck (`tsc --noEmit`).
-4. Unit tests (`vitest`).
-5. Start PostgreSQL + Redis service containers $\rightarrow$ run DB migrations $\rightarrow$ run API integration, RBAC security, and concurrency tests.
-6. Build production React & Express bundles + verify Docker multi-stage build.
-
-### Workflow 2: Deployment (`deploy.yml` on push to `master` after CI passes)
-- **Authentication:** Uses **GitHub Actions OIDC** (`permissions: id-token: write` + `aws-actions/configure-aws-credentials@v4`) assuming a scoped AWS IAM Role—**zero long-lived `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` stored in GitHub Secrets**.
-- **Steps:** Build & push Docker image to Amazon ECR $\rightarrow$ trigger deployment on EC2 via AWS Systems Manager (SSM `send-command`) $\rightarrow$ pull new image, run DB migrations, restart Compose stack, verify `/health/ready`.
+1. **Phase 1 (`ci.yml` on PR & push to `master`):** `npm ci`, `eslint`, `tsc --noEmit`, unit tests, ephemeral Postgres + Redis `node-pg-migrate` + integration/RBAC/concurrency tests, production bundle + Docker build verification.
+2. **Early Dev (Staging Prep):** Author Terraform/CloudFormation or deployment scripts, IAM OIDC role policies, Security Group specs, and S3/RDS connectivity configs **without provisioning paid AWS resources**.
+3. **Subsequent Phases (Progressive Staging):** Upon owner authorization, progressively enable S3 + CloudFront OAC (Phase 3), RDS + EC2 staging + OIDC `deploy.yml` (`id-token: write`, SSM `send-command`, zero long-lived AWS keys) as modules mature.
+4. **Final Deployment:** Production Docker validation, real RDS/S3/CloudFront/Stripe test-mode verification, Playwright E2E, and documented rollback/recovery runbook.

@@ -1,8 +1,8 @@
 # Product Requirements Document (PRD): Storefront — Inventory Platform
 
 **Document ID:** `DOC-01`  
-**Phase:** Phase 0 — Project Discovery and Blueprint  
-**Status:** Draft for Review
+**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
+**Status:** Refined Blueprint
 
 ---
 
@@ -19,8 +19,8 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 | Role | Description | Primary Interface |
 |---|---|---|
 | **Guest** | Unauthenticated visitor browsing catalog, categories, search, and vendor storefronts | Public Storefront |
-| **Customer** | Registered buyer managing cart, addresses, multi-vendor checkout, orders, and cancellation/refund requests | Customer Storefront & Account |
-| **Vendor** | Approved independent merchant operating a store, catalog, inventory, and suborder fulfillment | Vendor Operations Console |
+| **Customer** | Registered buyer managing cart, addresses, multi-vendor INR checkout, orders, and cancellation/refund requests | Customer Storefront & Account |
+| **Vendor** | Approved independent merchant (retaining Customer capabilities) operating a single store, catalog, inventory, and suborder fulfillment | Vendor Operations Console |
 | **Admin** | Platform operator governing vendor applications, user/vendor status, categories, moderation, refunds, and audit logs | Admin Governance Console |
 
 *(Note: Sub-roles or scoped admin permissions are addressed in [02-user-journeys-and-permissions.md](02-user-journeys-and-permissions.md) and [11-open-decisions-and-risk-register.md](11-open-decisions-and-risk-register.md).)*
@@ -33,22 +33,22 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 - **FR-CUST-01:** Register, log in, log out, and manage profile details (name, email, password).
 - **FR-CUST-02:** Browse marketplace homepage, curated collections, categories, and individual vendor store pages.
 - **FR-CUST-03:** Search products by keyword; filter by category, price range, vendor, availability; sort by relevance, price, newest.
-- **FR-CUST-04:** View product detail page showing vendor attribution, variants (e.g., size/color/option), SKU, pricing, real-time stock availability, and S3-hosted images.
+- **FR-CUST-04:** View product detail page showing vendor attribution, variants (e.g., size/color/option), SKU, INR pricing, real-time stock availability, and CloudFront OAC / S3-hosted images.
 - **FR-CUST-05:** Manage persistent shopping cart: add items (across multiple vendors), update quantities, remove items, view per-vendor grouping and totals.
-- **FR-CUST-06:** Manage saved delivery addresses (create, edit, delete, set default).
-- **FR-CUST-07:** Execute multi-vendor checkout: validate stock, reserve inventory atomically, create parent order + vendor suborders, and pay via Stripe.
-- **FR-CUST-08:** View order confirmation (driven by verified payment state, not blind redirect trust), order history, and detailed order breakdown including per-vendor fulfillment status.
-- **FR-CUST-09:** Request order/suborder cancellation or refund according to defined eligibility rules (e.g., before shipment).
+- **FR-CUST-06:** Manage saved Indian delivery addresses (create, edit, delete, set default; state, state code, 6-digit PIN code, `IN`).
+- **FR-CUST-07:** Execute multi-vendor INR checkout: validate stock, reserve inventory atomically, capture item/order demo tax snapshots, create parent order + vendor suborders, and pay via Stripe Test Mode (or retry failed card attempts within reservation window).
+- **FR-CUST-08:** View order confirmation (driven by verified webhook/server payment state, not blind redirect trust), order history, and detailed order breakdown including per-vendor fulfillment status and tax breakdown.
+- **FR-CUST-09:** Request order/suborder cancellation (pre-shipment) or post-delivery refund request according to defined eligibility rules.
 
 ### 3.2 Vendor Functionality (`FR-VEND`)
-- **FR-VEND-01:** Submit a vendor onboarding application (store name, description, business contact, payout/tax readiness metadata).
-- **FR-VEND-02:** Once approved, manage store profile, slug, description, and branding assets (logo/banner via S3).
-- **FR-VEND-03:** Create, edit, and archive products; assign categories; upload/reorder/delete product images.
-- **FR-VEND-04:** Define product variants with vendor-unique SKUs, pricing (minor units), and per-variant inventory records.
+- **FR-VEND-01:** Submit a vendor onboarding application (store name, description, business contact, origin state/code for demo tax context).
+- **FR-VEND-02:** Once approved, manage store profile, slug, description, origin state/code, per-vendor flat shipping & optional free-shipping threshold (paise), and branding assets (logo/banner via S3).
+- **FR-VEND-03:** Create, edit, and archive products; assign categories; upload/reorder/delete product images (verified via S3 presigned keys).
+- **FR-VEND-04:** Define product variants with vendor-unique SKUs, pricing (INR paise), demo tax classification, and per-variant inventory records.
 - **FR-VEND-05:** View inventory levels (`on_hand`, `reserved`, `available`), configure low-stock thresholds, and view low-stock alerts.
 - **FR-VEND-06:** Record explicit inventory adjustments (restock, damage, shrinkage, correction) with reason codes and immutable movement history.
 - **FR-VEND-07:** View incoming vendor suborders (strictly isolated to own store), confirm/pack/ship items, enter tracking details, and update fulfillment statuses.
-- **FR-VEND-08:** View vendor analytics dashboard: revenue, order volume, top-selling SKUs, and low-stock summary.
+- **FR-VEND-08:** View vendor analytics dashboard and own `vendor_ledger_entries` (gross sales, commission, refund deductions, net vendor payable, simulated settlement history—explicitly distinguished from real bank transfers).
 
 ### 3.3 Admin Functionality (`FR-ADMIN`)
 - **FR-ADMIN-01:** View marketplace-wide KPIs (GMV, active vendors, orders, payment health, low-stock anomalies).
@@ -66,7 +66,7 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 ## 4. Non-Functional Requirements (`NFR`)
 
 - **NFR-01 (Concurrency & Integrity):** Under simultaneous checkout attempts for the last $N$ units, total confirmed purchases must never exceed $N$ and `on_hand` / `available` must never become negative.
-- **NFR-02 (Monetary Accuracy):** All monetary values stored as integer minor units (e.g., cents) with explicit ISO-4217 currency code; zero floating-point arithmetic.
+- **NFR-02 (Monetary Accuracy):** All monetary values stored as PostgreSQL `BIGINT` integer minor units (**INR paise**, `1 INR = 100 paise`) with `currency CHAR(3) = 'INR'`; zero floating-point arithmetic; customer-facing formatting via `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })`.
 - **NFR-03 (Performance):** Catalog API endpoints cached in Redis must achieve **≥ 20% reduction** in average response time compared to a measured, reproducible PostgreSQL-only baseline.
 - **NFR-04 (Security):** Backend-enforced RBAC + resource ownership checks; raw-body Stripe webhook verification; parameterized SQL; rate limiting; private S3 bucket; zero secrets in Git/images.
 - **NFR-05 (Accessibility):** Customer storefront and operations consoles target **WCAG 2.2 AA** compliance (contrast, keyboard navigation, focus-not-obscured, semantic landmarks).
@@ -89,10 +89,13 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 ## 6. Out-of-Scope Features (Initial Release)
 
 - Real-time WebSocket chat between customers and vendors.
-- Multi-currency FX conversion at checkout (single marketplace currency initially; see Open Decisions).
-- Automated third-party shipping carrier rate calculation APIs (flat/vendor-configured shipping or free shipping rules initially).
-- Native mobile apps (iOS/Android).
-- Subscription/recurring billing.
+- Multi-currency FX conversion or non-INR checkout (**INR-only**).
+- Real vendor bank transfers, Stripe Connect payouts, or live commercial payment processing (portfolio test mode + simulated vendor payable ledger only).
+- Statutory GST compliance, legally verified HSN/SAC rates, GSTR tax filing, or e-invoicing/IRN generation (configurable demo tax profiles only).
+- Domestic Indian payment methods not supported on Stripe India accounts (e.g., domestic UPI/Netbanking assumptions).
+- Vendor employee/team management (strictly 1 owned store per vendor account).
+- Automated third-party shipping carrier rate calculation APIs (per-vendor flat shipping in paise).
+- Native mobile apps (iOS/Android) and subscription/recurring billing.
 
 ---
 

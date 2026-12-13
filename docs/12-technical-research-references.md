@@ -1,8 +1,25 @@
 # Technical Research & Official References: Storefront — Inventory Platform
 
 **Document ID:** `DOC-12`  
-**Phase:** Phase 0 — Project Discovery and Blueprint  
-**Status:** Completed for Phase 0
+**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
+**Status:** Updated with Stripe India & GST Research (`2026-12-13`)
+
+---
+
+## 2. Supported Technology Version Matrix (Verified `2026-12-13`)
+
+| Layer / Tool | Selected Version | Support Status & Notes | Official Reference |
+|---|---|---|---|
+| **Node.js** | **22 LTS (`Jod`)** | Maintenance LTS through April 2027; matches `node:22-slim` Docker base | `https://nodejs.org/en/about/previous-releases` |
+| **React** | **19.x** | Current stable major; compatible with Vite + TypeScript 5 | `https://react.dev/versions` |
+| **TypeScript** | **5.x** | Active major line; `"strict": true`, `"noImplicitAny": true` | `https://www.typescriptlang.org/docs/` |
+| **Express** | **5.x** | Active stable release (requires Node 18+); native async error forwarding | `https://expressjs.com/en/guide/migrating-5.html` |
+| **PostgreSQL** | **16.x** (or **17.x**) | Supported (PG 16 EOL Nov 2028; PG 17 EOL Nov 2029); `pg` + `node-pg-migrate` | `https://www.postgresql.org/support/versioning/` |
+| **Redis** | **7.4** (or **7.2**) | Active security support (Redis 7.0 is EOL — do not use 7.0) | `https://redis.io/docs/latest/operate/oss_and_stack/management/security/` |
+| **Docker** | **Docker Engine + Compose v2** | Multi-stage `node:22-slim` builds; Windows 10 Docker Desktop (WSL2) | `https://docs.docker.com/compose/` |
+| **AWS Tooling** | **AWS SDK v3** (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) | Modular v3 SDK + CloudFront OAC + SSM/OIDC | `https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/` |
+| **Stripe SDK** | **`stripe` (latest v17+ Node SDK)** | Requires Node 20+; test mode `PaymentIntent` & `Refund` behind `PaymentProvider` | `https://docs.stripe.com/sdks` |
+| **GitHub Actions** | `actions/checkout@v4`, `actions/setup-node@v4`, `aws-actions/configure-aws-credentials@v4` | Official v4 actions with OIDC `id-token: write` | `https://docs.github.com/en/actions` |
 
 ---
 
@@ -14,7 +31,7 @@ All research was conducted against official documentation during Phase 0. No fin
 - **Findings:**
   - Node.js transitioned to an annual release cadence (LTS in October), with **Node.js 22 (`Jod`)**, **Node.js 24 (`Krypton`)**, and **Node.js 26 (`Lithium`)** as supported LTS lines.
   - **Express 5** requires Node.js 18+, natively forwards rejected promises from `async` route handlers to error middleware (eliminating `express-async-handler`), and cleans up legacy routing/APIs.
-- **Decision:** Target **Node.js 22 LTS (or 24 LTS)** with **Express 5** (or Express 4 if specific middleware compatibility requires it—verify in Phase 1) and strict TypeScript (`"strict": true`, `"noImplicitAny": true`).
+- **Decision:** Target **Node.js 22 LTS** (`node:22-slim` in Docker) with **Express 5** and strict TypeScript (`"strict": true`, `"noImplicitAny": true`), paired with **`node-postgres` (`pg`) + `node-pg-migrate`** (`OD-01`).
 - **References:**
   - Node.js Release Schedule: `https://nodejs.org/en/about/previous-releases`
   - Express.js Official Docs & Migration Guide: `https://expressjs.com/en/guide/migrating-5.html`
@@ -37,14 +54,22 @@ All research was conducted against official documentation during Phase 0. No fin
 - **References:**
   - Redis Cache-Aside Official Guide: `https://redis.io/docs/latest/develop/use-cases/cache-aside/`
 
-### 1.4 Stripe Payments, Webhooks & Stripe Connect
-- **Findings:**
+### 1.4 Stripe Payments, Webhooks & India Marketplace Constraints
+- **Findings (Retrieved `2026-12-13` from Official Stripe Docs & Support):**
   - `stripe.webhooks.constructEvent(rawBody, sig, webhookSecret)` requires the **exact unparsed raw request body** (`express.raw({ type: 'application/json' })`). Global `express.json()` middleware must not parse the webhook route beforehand.
-  - In **Stripe Connect**, **Destination Charges** only support **1 connected account per charge**—incompatible with multi-vendor carts. **Separate Charges and Transfers** collects 100% on the platform account and executes separate `Transfer` API calls to multiple vendors later, supporting multi-vendor carts and delayed fulfillment/escrow.
-- **Decision:** Mount `/api/v1/webhooks/stripe` before `express.json()`, store `stripe_event_id` with a `UNIQUE` constraint for idempotency, and document Separate Charges & Transfers vs. Platform Ledger in `DOC-11` (`OD-03`).
+  - **Stripe PaymentIntent Statuses:** `requires_payment_method` (initial or after a failed payment attempt—intent remains reusable), `requires_confirmation`, `requires_action` (e.g., 3DS authentication), `processing`, `requires_capture`, `succeeded`, and `canceled`.
+  - **Stripe India Account & Marketplace Restrictions:**
+    - New Stripe accounts in India are **invite-only**, focused on international expansion, with entity-specific KYC/compliance (Company, LLP, Sole Proprietorship; PAN, Aadhaar/Voter ID, IEC for physical goods exports, RBI purpose codes).
+    - **Separate Charges and Transfers** and standalone transfers to connected accounts are **not supported** for India-based Stripe Connect accounts; cross-border payouts are restricted outside US, Canada, UK, EEA, and Switzerland.
+    - Domestic Indian payment methods (**UPI, Netbanking, BNPL, EMIs**) are **not supported** on India-based Stripe accounts (cards supported; cross-border UPI applies only to non-India Stripe accounts).
+- **Decision:** Mount `/api/v1/webhooks/stripe` before `express.json()`, store `stripe_event_id` with a `UNIQUE` constraint, implement `StripePaymentAdapter` (test mode `PaymentIntent` + `Refund`) behind a `PaymentProvider` boundary, use an outbox worker with stable idempotency keys, and exclude Stripe Connect / real payouts (`OD-03`).
 - **References:**
   - Stripe Webhooks Signature Verification: `https://docs.stripe.com/webhooks/signature`
-  - Stripe Connect Charges & Transfers: `https://docs.stripe.com/connect/charges` and `https://docs.stripe.com/connect/separate-charges-and-transfers`
+  - Stripe PaymentIntent Lifecycle: `https://docs.stripe.com/payments/paymentintents/lifecycle`
+  - Stripe India Support for Marketplaces: `https://support.stripe.com/questions/stripe-india-support-for-marketplaces`
+  - Details Needed to Create an Account with Stripe in India: `https://support.stripe.com/questions/details-needed-to-create-an-account-with-stripe-in-india`
+  - Supported Payment Methods, Currencies, and Businesses for Stripe Accounts in India: `https://support.stripe.com/questions/supported-payment-methods-currencies-and-businesses-for-stripe-accounts-in-india`
+  - Stripe Global India: `https://stripe.com/in/global`
 
 ### 1.5 Docker Production Builds
 - **Findings:**
@@ -73,3 +98,13 @@ All research was conducted against official documentation during Phase 0. No fin
   - **2.4.11 Focus Not Obscured (Minimum, new in 2.2):** Sticky headers/footers/banners must not completely hide the focused element.
 - **References:**
   - W3C WCAG 2.2 Specification: `https://www.w3.org/TR/WCAG22/`
+
+### 1.9 Indian GST Structural Model (Portfolio Demonstration Reference)
+- **Findings (Retrieved `2026-12-13` from GST Council / CBIC / IGST Act, 2017 principles):**
+  - Under India's GST framework, supply classification depends on **Location of Supplier** vs. **Place of Supply** (for goods with movement, where delivery terminates):
+    - **Intra-State Supply (Section 8, IGST Act):** Same State/UT $\rightarrow$ **CGST** + **SGST** (split equally, e.g., 18% = 9% CGST + 9% SGST).
+    - **Inter-State Supply (Section 7, IGST Act):** Different States/UTs $\rightarrow$ **IGST** (full rate).
+- **Decision:** Model configurable **demonstration** tax profiles (`tax_profiles`) and immutable `order_item_tax_components` snapshots (`CGST`, `SGST`, `IGST`) based on seller state vs. delivery state (`OD-08`), explicitly disclaiming statutory GST compliance, legally verified HSN/SAC rates, or e-invoicing.
+- **References:**
+  - GST Council Portal: `https://gstcouncil.gov.in/`
+  - Central Board of Indirect Taxes and Customs (CBIC): `https://www.cbic.gov.in/`

@@ -1,68 +1,76 @@
 # Open Decisions and Risk Register: Storefront — Inventory Platform
 
 **Document ID:** `DOC-11`  
-**Phase:** Phase 0 — Project Discovery and Blueprint  
-**Status:** Requires Stakeholder Input Before Phase 1 / Phase 5
+**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
+**Status:** All Pre-Implementation Decisions Locked (`2026-12-13`)
 
 ---
 
 ## 1. Classification Legend
 
-- **Confirmed:** Mandated by the Master Project Brief.
-- **Assumption:** Working baseline until explicitly changed by the Project Owner.
-- **Recommendation:** Proposed technical choice with trade-offs documented below.
-- **Decision Required:** Must be approved by the Project Owner before the dependent phase begins.
+- **Confirmed / Locked:** Explicitly approved by the Project Owner in Phase 0 / Phase 0.1. Implementation must adhere strictly to these decisions.
+- **Portfolio Scope Boundary:** Explicit boundary separating demonstration features from real commercial/statutory systems.
 
 ---
 
-## 2. Open Architectural & Business Decisions
+## 2. Resolved Architectural & Business Decisions
 
-### `OD-01` — Database Access Technology *(Required before Phase 1)*
-- **Options:**
-  1. **Raw `pg` (`node-postgres`) + SQL migration tool (`node-pg-migrate` or `dbmate`)**
-  2. **Drizzle ORM** (type-safe SQL builder + explicit transaction/locking support)
-  3. **Prisma ORM**
-- **Trade-offs:** Prisma abstracts SQL heavily and historically requires raw queries (`$queryRaw`) for `SELECT ... FOR UPDATE ... ORDER BY` and `SKIP LOCKED`. `pg` + typed query helpers or **Drizzle ORM** give first-class control over explicit `FOR UPDATE` locking, partial indexes, and `CHECK` constraints without hiding SQL.
-- **Recommendation:** **`pg` (`node-postgres`) + `node-pg-migrate` (or Drizzle ORM)** for explicit SQL control over row-level locks and zero ORM impedance mismatch.
+### `OD-01` — Database Access Technology *(LOCKED)*
+- **Decision:** **`node-postgres` (`pg`) + `node-pg-migrate`** using raw parameterized SQL (`$1, $2`).
+- **Rejected Alternatives:** Drizzle ORM and Prisma ORM. No ORM may be introduced.
+- **Rationale:** Concurrent inventory reservation, deterministic multi-row locking (`ORDER BY variant_id ASC FOR UPDATE`), `SKIP LOCKED` outbox/expiry sweeps, composite foreign keys, partial unique indexes, and explicit `CHECK` constraints require direct, transparent SQL control without ORM abstraction mismatch.
+- **Architecture Pattern:** Clean `Repository` (parameterized SQL + typed query result mapping) $\rightarrow$ `Service` (business logic & transaction boundaries via `withTransaction`) $\rightarrow$ `Controller`.
 
-### `OD-02` — Authentication & Session Strategy *(Required before Phase 1/2)*
-- **Options:**
-  1. **Short-lived JWT Access Token (15m, memory/header) + HttpOnly `SameSite=Lax` Refresh Token Cookie (7d, rotated & hashed in PostgreSQL)**
-  2. **Stateful Server Sessions stored in Redis (`express-session` + `connect-redis`) with HttpOnly cookie**
-- **Trade-offs:** Redis sessions allow instant global revocation and simpler CSRF/cookie handling, but couple every authenticated request to Redis availability. JWT + DB-backed refresh cookie keeps access verification stateless while allowing refresh revocation; requires CSRF protection (double-submit token or strict `SameSite` + custom header) if cookies carry auth.
-- **Recommendation:** **Short-lived JWT Access Token + HttpOnly Refresh Token Cookie** (with refresh rotation in PostgreSQL).
+### `OD-02` — Authentication & Session Strategy *(LOCKED)*
+- **Decision:** **Short-lived JWT Access Token (~15m) + Rotating Database-Backed Refresh Token Cookie (~7d)**.
+- **Configuration Rules:**
+  - Access token stored **in application memory only** and sent via `Authorization: Bearer <token>`. Never stored in `localStorage` or `sessionStorage`.
+  - Refresh token stored in an `HttpOnly`, `Secure` (in production), `SameSite=Lax` cookie, hashed (SHA-256) in PostgreSQL `refresh_tokens` with session `family_id`.
+  - **Refresh Rotation & Reuse Detection:** Every successful `POST /api/v1/auth/refresh` rotates the refresh token and invalidates its predecessor; presenting a previously rotated/revoked token triggers immediate revocation of the entire token `family_id` and writes a security audit event.
+  - **CSRF Protection:** Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`, `/auth/logout-all`) enforce double-submit CSRF token / `Origin` validation.
+  - **Strict JWT Validation:** Verify `iss`, `aud`, pinned `alg`, `exp`, and `nbf`.
+  - **No Redis Dependency:** Authentication never depends on Redis availability.
+  - **Deactivation / Revocation:** Setting `users.is_active = false` revokes all active refresh tokens immediately; `GET /me/sessions` and `DELETE /me/sessions/:id` allow device/session revocation.
 
-### `OD-03` — Vendor Payout Model & Stripe Connect *(Required before Phase 5)*
-- **Context:** Ordinary Stripe `PaymentIntent` collection deposits 100% of funds into the platform's Stripe account; it does **not** automatically pay independent vendors.
-- **Options:**
-  1. **Stripe Connect — Separate Charges and Transfers:** Customer pays platform once for multi-vendor cart (`PaymentIntent`); platform later executes `stripe.transfers.create()` per vendor suborder (minus platform commission) once fulfilled/settled.
-  2. **Stripe Connect — Destination Charges:** Cannot split a single payment across multiple vendors (restricted to 1 connected account per charge), so unsuitable for unified multi-vendor checkout.
-  3. **Platform-Held Ledger (Deferred / Manual Payouts):** Collect on platform Stripe account, record per-vendor payable ledger (`vendor_payouts`), and settle externally/later.
-- **Eligibility & Country Considerations:** Stripe Connect Express/Custom onboarding availability, KYC verification, and cross-border transfer rules depend on the **platform's Stripe account country** (e.g., US/EU/UK support Separate Charges & Transfers broadly; India/some regions have regulatory restrictions on marketplace fund splitting).
-- **Recommendation:** In **test mode**, implement **Platform Collection + Vendor Payable Ledger**, and optionally enable **Stripe Connect Separate Charges & Transfers** if the target Stripe account country supports Connect Express. Confirm target Stripe country before Phase 5.
+### `OD-03` — Payment Provider, Stripe India Constraints & Vendor Ledger *(LOCKED)*
+- **Official Stripe India Research (Verified `2026-12-13` via `support.stripe.com` & `docs.stripe.com`):**
+  1. New Stripe accounts in India are **invite-only** (focused on international expansion).
+  2. Business structure and KYC/export compliance vary by entity type (Company, LLP, Sole Proprietorship; individuals excluded from exports; IEC/RBI purpose codes required for physical exports).
+  3. **Separate Charges and Transfers** and standalone transfers to connected accounts are **not supported** for Stripe Connect accounts in India; cross-border payouts are restricted outside US/CA/UK/EEA/Switzerland.
+  4. Domestic Indian local payment methods (**UPI, Netbanking, BNPL, EMIs**) are **not supported** on India-based Stripe accounts (cards only; cross-border UPI applies only to non-India Stripe accounts).
+- **Approved Architecture:**
+  - **Stripe Test Mode Only:** Genuine `PaymentIntent` & `Refund` integration in test mode (test cards) behind a clean **`PaymentProvider` interface**:
+    - `StripePaymentAdapter`: real Stripe SDK test-mode adapter.
+    - `MockPaymentAdapter`: lightweight adapter strictly for automated tests and explicitly labelled local demos when Stripe test credentials are unavailable. **Never** silently replaces Stripe when `NODE_ENV=production`.
+  - **Out of Scope:** Stripe Connect, real vendor bank payouts, live commercial charges, and raw card/CVV storage.
+  - **Simulated Vendor Payable Ledger:** `vendor_ledger_entries` and `vendor_settlements` track platform-held payables for portfolio demonstration only, explicitly labelled as **simulated** (never represented as real bank transfers).
 
-### `OD-04` — Multi-Vendor Payment & Refund Shipping Policy *(Required before Phase 5)*
-- **Question:** When a customer cancels 1 of 3 vendor suborders before shipment, how is shipping refunded?
-- **Recommendation:** Calculate shipping **per vendor suborder** (`vendor_orders.shipping_minor`) and sum into `orders.shipping_minor`. Cancelling a vendor suborder refunds that suborder's `total_minor` cleanly.
+### `OD-04` — Multi-Vendor Refund & Shipping Policy *(LOCKED)*
+- **Decision:** Shipping is configured and calculated **per vendor suborder** (`stores.flat_shipping_minor` $\rightarrow$ `vendor_orders.shipping_minor`) and summed into `orders.shipping_minor`.
+- **Refund Rule:** Cancelling or refunding a vendor suborder before shipment refunds that suborder's `total_minor` (subtotal + tax + shipping) cleanly without prorating across other vendors. Post-delivery partial/item refunds calculate exact refundable minor units.
 
-### `OD-05` — Inventory Reservation Expiration TTL *(Required before Phase 5)*
-- **Options:** 10 minutes vs. 15 minutes vs. 30 minutes.
-- **Trade-offs:** Too short (e.g., 5m) risks expiring while a slow user completes 3DS authentication; too long (30m) holds scarce inventory hostage from other buyers.
-- **Recommendation:** **15 minutes** (`expires_at = NOW() + INTERVAL '15 minutes'`), swept every 60 seconds.
+### `OD-05` — Inventory Reservation Expiration TTL *(LOCKED)*
+- **Decision:** **15 minutes** (`expires_at = NOW() + INTERVAL '15 minutes'`), swept every **60 seconds** by the reservation expiry worker using `FOR UPDATE SKIP LOCKED`.
 
-### `OD-06` — Product Image Access Strategy (Private S3 Bucket) *(Required before Phase 3)*
-- **Confirmed:** S3 bucket must remain **private by default** (Block Public Access ON).
-- **Options:**
-  1. **Amazon CloudFront + Origin Access Control (OAC)** in front of the private S3 bucket for public catalog images (fast CDN caching, clean URLs, bucket stays private).
-  2. **Backend-generated Short-Lived Presigned GET URLs** (no CloudFront needed, zero extra AWS service, but URLs expire and cannot be browser-cached long-term).
-- **Recommendation:** **Presigned GET URLs** for initial EC2/RDS/S3 deployment to minimize AWS surface area, with **CloudFront + OAC** as the documented production upgrade.
+### `OD-06` — Product Image Access Strategy (Private S3 + CloudFront OAC) *(LOCKED)*
+- **Decision:** Private S3 bucket (`Block Public Access = ON`) for storage, **backend-generated short-lived Presigned PUT URLs** for vendor uploads (with MIME allowlist, 5 MB cap, and server-side magic-byte verification), and **Amazon CloudFront with Origin Access Control (OAC)** for public catalog image delivery.
+- **Cost & Provisioning Note:** CloudFront + S3 staging/production incurs minor AWS usage costs (no paid resources provisioned in Phase 0.1). Local dev/CI uses mock/local S3-compatible or presigned test stubs until staging is authorized.
 
-### `OD-07` — Redis Hosting on AWS *(Required before Phase 7)*
-- **Options:** Dockerized Redis on the EC2 host vs. AWS ElastiCache.
-- **Recommendation:** **Dockerized Redis on EC2** for initial deployment (zero extra monthly cost, localhost latency), migrating to ElastiCache only when scaling to multiple EC2 instances.
+### `OD-07` — Redis Hosting on AWS *(LOCKED)*
+- **Decision:** **Dockerized Redis on EC2** (`maxmemory`, `allkeys-lru` eviction, restart policy `unless-stopped`, cache-only data) for initial single-EC2 portfolio deployment; migrate to AWS ElastiCache when scaling beyond a single EC2 host.
+- **Operational Reality:** Redis shares CPU/RAM on the EC2 host (not zero-cost), and a single EC2 instance is **not** a highly available or fault-tolerant production architecture. Redis unavailability degrades gracefully to PostgreSQL.
 
-### `OD-08` — Marketplace Currency & Tax Scope *(Required before Phase 1/5)*
-- **Assumption:** Single marketplace currency (`USD` or `INR`, stored as ISO-4217 `CHAR(3)` + `BIGINT` minor units) for initial release; tax calculation excluded or flat-rate placeholder unless specified. **Decision Required:** Confirm base currency (`USD` vs `INR`).
+### `OD-08` — Marketplace Country, Currency & Configurable Tax Boundary *(LOCKED)*
+- **Decision:** **India**, **INR only (`₹`, `CHAR(3) = 'INR'`)**, single-currency checkout.
+  - All monetary values stored in **integer paise** (`1 INR = 100 paise`) as PostgreSQL `BIGINT`.
+  - Zero JavaScript floating-point financial math; customer-facing formatting via `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })`.
+- **Configurable Demo Tax Boundary:**
+  - `tax_profiles` models configurable **demonstration** GST-style classifications (e.g., `GST_DEMO_0`, `GST_DEMO_5`, `GST_DEMO_12`, `GST_DEMO_18`—clearly labelled as **portfolio demonstration data**, not legally authoritative HSN/SAC rates).
+  - Seller state (`stores.state`) vs. delivery address state (`shipping_address_snapshot.state`) determines demo component split:
+    - Same state $\rightarrow$ Intra-state (`CGST` + `SGST`, 50/50 split).
+    - Different state $\rightarrow$ Inter-state (`IGST`, full rate).
+  - `order_items` and `order_item_tax_components` persist immutable tax snapshots (`taxable_amount_minor`, `tax_classification_code`, `component_type`, `rate_bps`, `tax_amount_minor`, `seller_state`, `delivery_state`) so historical orders never change when `tax_profiles` are edited.
+  - **Explicitly Excluded:** Legally verified GST rate schedules, GSTIN verification, GSTR filing, e-invoicing/IRN, ITC set-off, and statutory tax accounting.
 
 ---
 
@@ -71,7 +79,11 @@
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
 | **R-01** | Deadlocks during multi-item concurrent checkout | Medium | High | Sort `variant_id ASC` before `SELECT ... FOR UPDATE`; keep tx short; retry transient `40P01` deadlock errors |
-| **R-02** | Late Stripe webhook arrives after 15m reservation expired | Low | High | Re-check `available >= qty`; if unavailable, flag order & issue automatic/admin-reviewed refund; never allow negative stock |
-| **R-03** | Redis cache serves stale price or suspended vendor | Medium | Medium | Explicit cache invalidation on product/vendor/category mutations + short TTL (60–300s) + server-side price recomputation at checkout |
-| **R-04** | Malicious file upload (SVG XSS, spoofed MIME) | Medium | High | Allowlist `image/jpeg`, `image/png`, `image/webp` only; enforce 5 MB limit in presigned policy; private S3 bucket |
-| **R-05** | Unintended AWS costs during development | Low | Medium | Use local Docker for Phases 1–6; require explicit owner approval before provisioning RDS/EC2/ElastiCache in Phase 7 |
+| **R-02** | Stripe API response lost after `PaymentIntent` creation | Medium | High | Outbox pattern (`outbox_events`) + stable Stripe `idempotencyKey` (`pi_create:{payment_id}`); worker retries recover the exact same PaymentIntent without duplicates |
+| **R-03** | Late Stripe webhook arrives after 15m reservation expired | Low | High | Lock inventory; if `available >= qty`, re-acquire & commit; if unavailable, record `payment_reconciliation_records` (`STOCK_CONFLICT_AFTER_EXPIRY`) and trigger automatic/admin-reviewed refund |
+| **R-04** | Out-of-order or concurrent duplicate Stripe webhooks | Medium | High | Unique `webhook_events.stripe_event_id`, row-level `FOR UPDATE` on `payments`/`orders`, monotonic state guards, `livemode === false` check in test mode |
+| **R-05** | Redis cache serves stale price, suspended vendor, or expired S3 URL | Medium | Medium | Explicit cache invalidation on mutations, short TTL (60–300s), server-side checkout price recomputation, presigned GET TTL > Redis TTL |
+| **R-06** | Malicious file upload (SVG XSS, spoofed MIME) | Medium | High | Allowlist `image/jpeg`, `image/png`, `image/webp` only; enforce 5 MB limit in presigned policy; verify uploaded object before persisting `product_images`; private S3 bucket |
+| **R-07** | Refresh token theft / replay | Low | High | `HttpOnly`/`Secure`/`SameSite=Lax` cookie, SHA-256 hashed in DB, rotation on every refresh, full `family_id` revocation on reuse detection |
+| **R-08** | Stripe India account invite-only constraint blocks live test keys | Medium | Medium | `PaymentProvider` interface allows `MockPaymentAdapter` in CI/local demos while keeping `StripePaymentAdapter` ready for test keys; production config fails fast if mock is active |
+| **R-09** | Unintended AWS costs during development | Low | Medium | Use local Docker for Phases 1–6; require explicit owner approval before provisioning RDS/EC2 in Phase 7 |

@@ -1,8 +1,8 @@
 # System Architecture: Storefront — Inventory Platform
 
 **Document ID:** `DOC-04`  
-**Phase:** Phase 0 — Project Discovery and Blueprint  
-**Status:** Draft for Review
+**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
+**Status:** Refined Blueprint
 
 ---
 
@@ -32,6 +32,7 @@ flowchart LR
         RDS[("RDS PostgreSQL (Private Subnet)")]
         REDIS[("Redis Cache")]
         S3[("Amazon S3 (Private Bucket)")]
+        CF["Amazon CloudFront (OAC)"]
     end
 
     STRIPE["Stripe API & Webhooks"]
@@ -39,8 +40,9 @@ flowchart LR
     C -->|HTTPS| EC2
     V -->|HTTPS| EC2
     A -->|HTTPS| EC2
-    C <-->|Presigned Upload/Read| S3
-    V <-->|Presigned Upload| S3
+    C -->|Catalog Images| CF
+    CF -->|OAC Private Read| S3
+    V -->|Presigned PUT Upload| S3
     EC2 -->|Parameterized SQL / ACID Tx| RDS
     EC2 -->|Cache-Aside / Locks| REDIS
     EC2 -->|PaymentIntents / Refunds| STRIPE
@@ -64,36 +66,48 @@ flowchart TD
     SVC --> EXT["External Adapters (Stripe SDK, S3 SDK)"]
 ```
 
+### Data Access & Transaction Layer (`OD-01`: `pg` + `node-pg-migrate`)
+- **Zero ORMs:** All SQL is authored as explicit parameterized queries (`$1, $2`) via `node-postgres` (`pg` `Pool`), with schema evolution managed by `node-pg-migrate`.
+- **Transaction Helper (`withTransaction`):** Acquires a `PoolClient`, executes `BEGIN`, runs the service callback, issues `COMMIT` on success or `ROLLBACK` on error, and always calls `client.release()`. Supports deterministic retry on PostgreSQL deadlock (`40P01`) where safe.
+- **Typed Query Results:** Repositories accept `Pool | PoolClient` (so methods compose seamlessly inside or outside transactions), map `QueryResultRow` records into strict TypeScript domain DTOs, and never leak raw `pg` rows to controllers.
+
+### Payment Provider Boundary (`OD-03`)
+- **`PaymentProvider` Interface:** Decouples checkout, outbox, and refund services from Stripe SDK types (`createPaymentIntent`, `retrievePaymentIntent`, `cancelPaymentIntent`, `createRefund`, `verifyWebhookSignature`).
+- **`StripePaymentAdapter`:** Real Stripe SDK integration in **test mode** (`livemode === false`).
+- **`MockPaymentAdapter`:** Lightweight adapter strictly for automated tests and explicitly labelled local demos when Stripe credentials are unavailable. **Production Fail-Fast Guard:** Application startup aborts if `NODE_ENV=production` and `PAYMENT_PROVIDER=mock` or Stripe keys are missing.
+
 ### Module Ownership & Boundaries
 
 | Module | Owns Tables / Resources | Key Dependencies |
 |---|---|---|
-| **auth** | `users`, `sessions`/`refresh_tokens` | bcrypt/argon2, JWT/cookie |
+| **auth** | `users`, `user_roles`, `refresh_tokens` | Argon2id/bcrypt, JWT (memory), HttpOnly cookie + CSRF |
 | **users** | `users`, `addresses` | auth |
 | **vendors** | `vendor_applications`, `stores` | auth, storage (S3), audit |
-| **catalog** | `categories`, `products`, `product_variants`, `product_images` | vendors, cache (Redis), storage (S3) |
-| **inventory** | `inventory`, `inventory_movements`, `stock_reservations` | catalog (variant ownership) |
+| **catalog** | `categories`, `tax_profiles`, `products`, `product_variants`, `product_images` | vendors, cache (Redis), storage (S3) |
+| **inventory** | `inventory`, `inventory_movements`, `stock_reservations` | catalog (composite variant ownership) |
 | **cart** | `carts`, `cart_items` | catalog (active check & pricing) |
-| **checkout** | Orchestrates order creation + reservation | cart, inventory, orders, payments |
-| **orders** | `orders`, `vendor_orders`, `order_items` | inventory, vendors |
-| **payments** | `payments`, `webhook_events`, `refunds` | Stripe SDK, orders, inventory |
-| **admin** | `audit_logs`, moderation, analytics queries | vendors, catalog, orders, payments |
+| **checkout** | Orchestrates order creation + tax snapshot + reservation + outbox | cart, inventory, orders, payments |
+| **orders** | `orders`, `vendor_orders`, `order_items`, `order_item_tax_components` | inventory, vendors |
+| **payments** | `payments`, `payment_attempts`, `outbox_events`, `webhook_events`, `refund_requests`, `return_requests`, `refunds`, `payment_reconciliation_records`, `vendor_ledger_entries`, `vendor_settlements` | `PaymentProvider` (Stripe Test / Mock), orders, inventory |
+| **admin** | `audit_logs`, moderation, reconciliation, analytics queries | vendors, catalog, orders, payments |
 | **cache** | Redis connection, cache-aside helper, stampede lock | Redis |
-| **storage** | S3 presigned URL generation & MIME/size validation | AWS S3 SDK |
-| **jobs** | Scheduled reservation expiry sweeper | inventory, orders |
+| **storage** | S3 presigned PUT/GET URL generation & MIME/size validation | AWS S3 SDK |
+| **jobs** | Scheduled reservation expiry sweeper & outbox PaymentIntent dispatcher | inventory, orders, payments |
 
 ---
 
-## 4. Redis Cache-Aside Architecture
+## 4. Redis Cache-Aside & Graceful Degradation Architecture
 
-- **Scope:** Public catalog reads (`GET /products`, `GET /products/:slug`, `GET /categories`, `GET /stores/:slug`).
-- **Explicit Exclusion:** Never cache `inventory.available` as checkout authority, user PII, cart contents, or payment states.
+- **Scope:** Public catalog reads (`GET /api/v1/catalog/products`, `GET /api/v1/catalog/products/:slug`, `GET /api/v1/catalog/categories`, `GET /api/v1/catalog/stores/:slug`).
+- **Explicit Exclusion:** Never cache `inventory.available` as checkout authority, user PII, cart contents, payment states, or authentication sessions.
 - **Key Schema:** `sf:v1:catalog:products:list:{hash(queryParams)}`, `sf:v1:catalog:product:{id}`, `sf:v1:catalog:categories:tree`.
 - **TTL & Stampede Protection:**
   - Base TTL: 60–300 seconds with ±15% random jitter to prevent synchronized expiration.
+  - **Public Image Delivery (`OD-06`):** Public catalog images are served via **Amazon CloudFront with Origin Access Control (OAC)** backed by the private S3 bucket (`Block Public Access = ON`), avoiding expiring presigned GET URLs inside cached payloads.
   - High-traffic keys use single-flight mutex (`SET lock_key 1 NX PX 3000`) on cache miss so only one worker queries PostgreSQL while concurrent callers briefly wait/retry.
+- **Graceful Degradation:** If Redis is unreachable or times out, catalog reads catch the error, log a structured warning, and **fall back directly to PostgreSQL**. `/health/ready` verifies PostgreSQL as critical (`503` if down) and reports Redis as an optional dependency (`status: "degraded"` if Redis is unavailable, keeping the core application available).
 - **Invalidation:** Product create/update/archive, category update, or vendor suspension explicitly deletes affected keys (`DEL` / versioned namespace bump) and logs hit/miss metrics (`sf_cache_hits_total`, `sf_cache_misses_total`).
-- **Performance Baseline Gate:** Before enabling Redis in Phase 4, benchmark uncached PostgreSQL catalog endpoints (`avg`, `p50`, `p95`, `p99`), then benchmark with Redis enabled under identical load to verify **≥ 20% average latency improvement**.
+- **Performance Baseline Gate:** Before enabling Redis in Phase 4, benchmark uncached PostgreSQL catalog endpoints (`avg`, `p50`, `p95`, `p99`), then benchmark with Redis enabled under identical load to verify **≥ 20% average latency improvement** (see `DOC-10` for methodology).
 
 ---
 

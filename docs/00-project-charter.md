@@ -1,8 +1,8 @@
 # Project Charter: Storefront — Inventory Platform
 
 **Document ID:** `DOC-00`  
-**Phase:** Phase 0 — Project Discovery and Blueprint  
-**Status:** Draft for Review  
+**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
+**Status:** Refined Blueprint  
 **Repository:** `https://github.com/deepanshu6s/Storefront.git` (`master`)
 
 ---
@@ -19,13 +19,13 @@ This project prioritizes **data integrity, financial correctness, security, and 
 
 | ID | Outcome | Measurable Target |
 |---|---|---|
-| **OBJ-1** | Multi-vendor marketplace | Three distinct roles (Customer, Vendor, Admin) with strict backend/DB isolation |
+| **OBJ-1** | Multi-vendor marketplace | Three core product roles (Customer, Vendor, Admin) with multi-role `user_roles` assignment (vendors retain Customer capabilities) and two internal admin privilege tiers (`ADMIN_OPS`, `SUPER_ADMIN`) |
 | **OBJ-2** | Concurrent-safe inventory | Zero negative stock and zero overselling under concurrent checkout load using PostgreSQL transactions and row-level locking (`SELECT ... FOR UPDATE`) |
 | **OBJ-3** | Structured REST API | Modular TypeScript/Express.js API with Zod/schema validation, consistent error envelopes, and OpenAPI documentation |
-| **OBJ-4** | Stripe payment lifecycle | Server-side amount calculation, raw-body webhook signature verification, and idempotent event processing |
+| **OBJ-4** | Stripe payment lifecycle | Clean `PaymentProvider` boundary with `StripePaymentAdapter` (test mode only), server-side INR paise calculation, outbox-backed PaymentIntent creation, raw-body webhook signature verification, and idempotent event processing |
 | **OBJ-5** | Redis catalog caching | Cache-aside pattern with stampede protection; **≥ 20% average latency reduction** measured against a reproducible pre-cache baseline |
 | **OBJ-6** | Containerization | Multi-stage Docker builds, non-root runtime users, health checks, and Compose environments for dev/test/prod |
-| **OBJ-7** | AWS deployment | EC2 (app host), RDS PostgreSQL (private subnet), S3 (private bucket + presigned uploads / CloudFront or presigned reads) |
+| **OBJ-7** | AWS deployment | EC2 (app host + Dockerized Redis), RDS PostgreSQL (private subnet), S3 (private bucket + presigned uploads + CloudFront OAC public catalog delivery) |
 | **OBJ-8** | CI/CD automation | GitHub Actions pipeline with lint, typecheck, unit/integration/concurrency tests, Docker build, and OIDC-based AWS deployment |
 | **OBJ-9** | Distinctive UI/UX | Editorial commerce storefront + operations consoles built on the *Seashell Garnet Afternoon* palette and WCAG 2.2 AA standards |
 
@@ -40,15 +40,19 @@ No core technology in this table may be substituted without explicit stakeholder
 | Frontend | **React.js** + **TypeScript** | Component modularity, strict API contract typing |
 | Backend Runtime | **Node.js** (Active LTS) | Unified TS/JS ecosystem, mature async I/O |
 | Backend Framework | **Express.js** | Explicit middleware pipeline, raw-body webhook support |
-| Primary Database | **PostgreSQL** | ACID transactions, `SELECT ... FOR UPDATE`, check constraints |
+| Primary Database | **PostgreSQL** (`node-postgres` `pg` + `node-pg-migrate`) | ACID transactions, `SELECT ... FOR UPDATE`, composite FKs, `CHECK` constraints, raw parameterized SQL |
 | Caching | **Redis** | Sub-millisecond cache-aside catalog reads, TTL & lock primitives |
-| Payments | **Stripe** | PaymentIntents, idempotent webhooks, optional Connect payouts |
+| Payments | **Stripe (Test Mode)** | `PaymentIntent` & `Refund` APIs behind `PaymentProvider` boundary; **no Stripe Connect / real payouts** |
 | Containerization | **Docker** | Reproducible dev, test, and production parity |
 | Cloud Infrastructure | **AWS (EC2, RDS, S3)** | Managed relational DB, durable object storage, controlled compute |
 | CI/CD | **GitHub Actions** | Automated quality gates, test suites, OIDC AWS auth |
 
 ### Explicitly Excluded Complexity
-Microservices, Kubernetes, Kafka, GraphQL, and Firebase are **out of scope**. The backend follows a **modular monolith** architecture with clear domain boundaries.
+Microservices, Kubernetes, Kafka, GraphQL, Firebase, ORMs (Prisma/Drizzle/TypeORM), multi-currency checkout, Stripe Connect transfers/real vendor bank payouts, and statutory GST filing/e-invoicing are **out of scope**. The backend follows a **modular monolith** architecture with clear domain boundaries and raw parameterized SQL (`pg`).
+
+### Business Context
+- **Marketplace Country & Currency:** India, **INR only** (`₹`, ISO-4217 `INR`, stored as `BIGINT` paise where `1 INR = 100 paise`).
+- **Project Purpose:** Portfolio and technical demonstration (no real commercial transactions or real vendor bank payouts).
 
 ---
 
