@@ -53,7 +53,7 @@
 - **Decision:** **15 minutes** (`expires_at = NOW() + INTERVAL '15 minutes'`), swept every **60 seconds** by the reservation expiry worker using `FOR UPDATE SKIP LOCKED`.
 
 ### `OD-06` — Product Image Access Strategy (Private S3 + CloudFront OAC) *(LOCKED)*
-- **Decision:** Private S3 bucket (`Block Public Access = ON`) for storage, **backend-generated short-lived direct-to-S3 Presigned PUT URLs** for vendor uploads (signing `ContentType` allowlist + exact `ContentLength <= 5 MB`, followed by server-side `HeadObject` and `Range: bytes=0-15` magic-byte verification), and **Amazon CloudFront with Origin Access Control (OAC)** for public catalog image delivery (never routing S3 presigned URLs through CloudFront OAC).
+- **Decision:** Private S3 bucket (`Block Public Access = ON`) for storage, **backend-generated short-lived direct-to-S3 Presigned POST policies** (`@aws-sdk/s3-presigned-post`) into `quarantine/{storeId}/{uuid}` (`content-length-range: 1..5242880` for 5 MiB cap + MIME allowlist, followed by server-side `HeadObject`, checksum, and `Range: bytes=0-15` magic-byte verification, promotion via `CopyObject` to immutable `published/`, and quarantine deletion), and **Amazon CloudFront with Origin Access Control (OAC)** serving `published/*` only (never routing presigned uploads through CloudFront OAC and never exposing `quarantine/*`).
 - **Cost & Provisioning Note:** CloudFront + S3 staging/production incurs minor AWS usage costs (no paid resources provisioned in Phase 0.1). Local dev/CI uses mock/local S3-compatible or presigned test stubs until staging is authorized.
 
 ### `OD-07` — Redis Hosting on AWS *(LOCKED)*
@@ -79,11 +79,11 @@
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
 | **R-01** | Deadlocks during multi-item concurrent checkout | Medium | High | Sort `variant_id ASC` before `SELECT ... FOR UPDATE`; keep tx short; retry transient `40P01` deadlock errors |
-| **R-02** | Stripe API response lost after `PaymentIntent` creation | Medium | High | Outbox pattern (`outbox_events`) + stable Stripe `idempotencyKey` (`pi_create:{payment_id}`); worker retries recover the exact same PaymentIntent without duplicates |
+| **R-02** | Stripe API response lost or key expires (>24h) after `PaymentIntent` creation | Medium | High | Lease-based outbox (`locked_by`, `lease_expires_at`) + `Idempotency-Key` (`pi_create:{payment_id}`) within 24h; >24h or >15m TTL uses `payment_intents/search` (`metadata['payment_id']`) or opens `payment_reconciliation_records` (never blindly creates duplicate) |
 | **R-03** | Late Stripe webhook arrives after 15m reservation expired | Low | High | Lock inventory; if `available >= qty`, re-acquire & commit; if unavailable, record `payment_reconciliation_records` (`STOCK_CONFLICT_AFTER_EXPIRY`) and trigger automatic/admin-reviewed refund |
 | **R-04** | Out-of-order or concurrent duplicate Stripe webhooks | Medium | High | Unique `webhook_events.stripe_event_id`, row-level `FOR UPDATE` on `payments`/`orders`, monotonic state guards, `livemode === false` check in test mode |
 | **R-05** | Redis cache serves stale price, suspended vendor, or deleted image reference | Medium | Medium | Explicit cache invalidation on mutations, short TTL (60–300s) with jitter, server-side checkout price recomputation; public images served via CloudFront OAC (no expiring presigned GET URLs) |
-| **R-06** | Malicious file upload (SVG XSS, spoofed MIME) | Medium | High | Allowlist `image/jpeg`, `image/png`, `image/webp` only; enforce 5 MB limit in presigned policy; verify uploaded object before persisting `product_images`; private S3 bucket |
+| **R-06** | Malicious file upload (SVG XSS, spoofed MIME, >5 MiB) | Medium | High | Presigned POST `content-length-range: 1..5242880` + `quarantine/` prefix + magic-byte/checksum check before promoting to `published/`; CloudFront OAC serves `published/*` only |
 | **R-07** | Refresh token theft / replay | Low | High | `HttpOnly`/`Secure`/`SameSite=Lax` cookie, SHA-256 hashed in DB, rotation on every refresh, full `family_id` revocation on reuse detection |
 | **R-08** | Stripe India account invite-only constraint blocks live test keys | Medium | Medium | `PaymentProvider` interface allows `MockPaymentAdapter` in CI/local demos while keeping `StripePaymentAdapter` ready for test keys; production config fails fast if mock is active |
 | **R-09** | Unintended AWS costs during development | Low | Medium | Use local Docker for Phases 1–6; require explicit owner approval before provisioning RDS/EC2 in Phase 7 |

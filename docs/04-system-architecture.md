@@ -91,8 +91,8 @@ flowchart TD
 | **payments** | `payments`, `payment_attempts`, `outbox_events`, `webhook_events`, `refund_requests`, `return_requests`, `refunds`, `payment_reconciliation_records`, `vendor_ledger_entries`, `vendor_settlements` | `PaymentProvider` (Stripe Test / Mock), orders, inventory |
 | **admin** | `audit_logs`, moderation, reconciliation, analytics queries | vendors, catalog, orders, payments |
 | **cache** | Redis connection, cache-aside helper, stampede lock | Redis |
-| **storage** | S3 presigned PUT URL generation (direct-to-S3 with signed `ContentLength` & `ContentType`) + `HeadObject`/magic-byte verification | AWS S3 SDK |
-| **jobs** | Scheduled reservation expiry sweeper & outbox PaymentIntent dispatcher | inventory, orders, payments |
+| **storage** | Direct-to-S3 Presigned POST (`content-length-range` `1..5 MiB`, `quarantine/` prefix), `HeadObject`/magic-byte/checksum verification, promotion to immutable `published/` prefix, CloudFront OAC delivery (`published/*` only) | AWS S3 SDK |
+| **jobs** | Dedicated `worker` entrypoint (`dist/worker.js`): lease-based outbox dispatcher, durable webhook inbox worker, 60s reservation expiry sweeper, abandoned quarantine cleanup | inventory, orders, payments, storage |
 
 ---
 
@@ -117,7 +117,7 @@ flowchart TD
   - `app/`: Router, AuthProvider, QueryClient, ErrorBoundary, global Toast provider.
   - `design-system/`: Design tokens (CSS variables), base UI primitives (`Button`, `Input`, `Select`, `Table`, `Modal`, `Drawer`, `Badge`, `Skeleton`).
   - `features/`: Domain-sliced modules (`auth`, `storefront`, `cart`, `checkout`, `orders`, `vendor`, `admin`) with co-located API hooks and Zod form schemas.
-- **Routing & Code Splitting:** Lazy-loaded route groups for `/store/*` (Customer), `/vendor/*` (Vendor Console), and `/admin/*` (Admin Console), guarded by `ProtectedRoute(allowedRoles)`.
+- **Routing & Code Splitting:** Lazy-loaded route groups matching `DOC-08`: Public Customer Storefront (`/`, `/products/:slug`, `/categories/:slug`, `/stores/:slug`, `/cart`, `/checkout`, `/checkout/result`, `/orders/*`, `/me/*`), Vendor Console (`/vendor/*`), and Admin Console (`/admin/*`), guarded by `ProtectedRoute(allowedRoles)`.
 - **State Management:**
   - **Server State:** TanStack Query (caching, invalidation, loading/error states, optimistic cart updates).
   - **Client UI State:** React Context / lightweight store for auth session metadata and drawer/modal state.

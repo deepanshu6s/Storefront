@@ -14,7 +14,7 @@ The primary development environment is **Windows 10** using **PowerShell** (`mas
 - **Node.js 22 LTS** (matching production `node:22-slim`).
 - **Docker Desktop for Windows** (with **WSL2** backend enabled where supported by the host machine).
 - **Git for Windows** + **GitHub** (`master` branch).
-- **Cross-platform npm scripts:** Root/workspace `package.json` scripts avoid POSIX-only shell syntax (`rm -rf`, `&&` assumptions in PowerShell 5.1) by using Node/cross-platform tooling.
+- **Cross-platform npm scripts:** Root/workspace `package.json` scripts avoid POSIX-only shell syntax (`rm -rf`, `&&`, inline `NODE_ENV=...` in PowerShell 5.1) by using `cross-env` and Node scripts; `.gitattributes` enforces `eol=lf` on `Dockerfile*`, `*.sh`, and `*.sql`.
 
 ### Standard Windows PowerShell Commands
 ```powershell
@@ -42,13 +42,13 @@ npm run build
 
 ## 2. Docker Strategy (Linux Containers)
 
-1. **`docker-compose.yml` (Development):** PostgreSQL 16, Redis 7.4 (or 7.2+), Express 5 Backend, React Vite Frontend, optional Stripe CLI container for local webhook forwarding.
-2. **`docker-compose.test.yml` (CI / Integration):** Ephemeral PostgreSQL + Redis on `tmpfs` for isolated integration and concurrency runs.
-3. **`docker-compose.prod.yml` (EC2 Production):** Nginx reverse proxy (TLS termination + static React bundle + `/api/v1` & `/api/v1/webhooks/stripe` proxy), Express Backend container, and **Dockerized Redis** (`maxmemory 256mb`, `maxmemory-policy allkeys-lru`, `restart: unless-stopped`).
+1. **`docker-compose.yml` (Development):** PostgreSQL 16, Redis 7.4 (or 7.2+), Express 5 Backend, React Vite Frontend, optional `stripe/stripe-cli` container behind `profiles: ["stripe"]` (`--forward-to http://server:3000/api/v1/webhooks/stripe`).
+2. **`docker-compose.test.yml` (CI / Integration):** Ephemeral PostgreSQL + Redis on `tmpfs` (`size=512m`, non-conflicting host ports) for isolated integration and concurrency runs.
+3. **`docker-compose.prod.yml` (EC2 Production):** Nginx reverse proxy (Certbot ACME TLS termination + static React bundle + `/api/v1` & `/api/v1/webhooks/stripe` proxy with `X-Forwarded-*` headers & `proxy_buffering off`), Express Backend container (`pg.Pool` `max: 15`, `statement_timeout: 10000`), dedicated **Worker container** (`CMD ["node", "dist/worker.js"]`, `pg.Pool` `max: 5`, running lease-based outbox, durable webhook inbox, 60s expiry sweeper, and quarantine cleanup), and **Dockerized Redis** (`--save "" --appendonly no`, `maxmemory 256mb`, `maxmemory-policy allkeys-lru`, container `mem_limit: 512mb`, `restart: unless-stopped`). Recommended EC2 sizing: **`t4g.small` / `t3.small` (2 GB RAM)**.
 
 ### Production Dockerfile Best Practices
-- **Multi-stage builds:** Stage 1 (`builder`) installs deps and compiles TypeScript; Stage 2 (`deps`) runs `npm ci --omit=dev`; Stage 3 (`production`) uses **`node:22-slim`**, copies `dist/` and production `node_modules`.
-- **Non-root & Signals:** `USER node`, `CMD ["node", "dist/server.js"]` as PID 1 for clean `SIGTERM` shutdown, `HEALTHCHECK` on `/health/live`.
+- **Multi-stage builds:** Stage 1 (`builder`) installs deps and compiles TypeScript; Stage 2 (`deps`) copies workspace lockfiles and runs `npm ci --omit=dev --workspace=server` (using `bcryptjs` to avoid native build toolchains in `node:22-slim`); Stage 3 (`production`) uses **`node:22-slim`**, copies `dist/`, production `node_modules`, and AWS RDS CA bundle (`global-bundle.pem`).
+- **Non-root, Signals & Healthcheck:** `USER node`, `CMD ["node", "dist/server.js"]` as PID 1 for clean `SIGTERM` shutdown, `HEALTHCHECK` using native Node `fetch('http://127.0.0.1:3000/health/live')` (since `node:22-slim` omits `curl`/`wget`).
 - **`.dockerignore`:** Excludes `node_modules`, `.git`, `.env*`, `dist`, `coverage`.
 
 ---
@@ -71,13 +71,13 @@ flowchart TB
 ```
 
 ### Component Design & Least-Privilege IAM
-- **EC2 (Single App Host):** Public subnet behind Security Group (`80/443` from `0.0.0.0/0`; SSM Session Manager preferred over SSH `22`). Hosts Nginx, Express, and Dockerized Redis (shares EC2 CPU/RAM; not zero-cost).
-- **RDS PostgreSQL:** Private subnet (`PubliclyAccessible = false`), Security Group allows `5432` **only** from EC2 Security Group.
+- **EC2 (Single App Host):** Public subnet behind Security Group (`80/443` from `0.0.0.0/0`; SSM Session Manager preferred over SSH `22`; **no NAT Gateway** to avoid ~$32/mo baseline cost). Hosts Nginx, Express, Worker, and Dockerized Redis.
+- **RDS PostgreSQL:** Private subnet (`PubliclyAccessible = false`), Security Group allows `5432` **only** from EC2 Security Group. Both `pg.Pool` and `node-pg-migrate` connect with `ssl: { rejectUnauthorized: true, ca: global-bundle.pem }`.
 - **Amazon S3 (Private Bucket) + CloudFront OAC (`OD-06`):**
-  - `Block All Public Access = ON`; Bucket Policy enforces `aws:SecureTransport = true` and grants `s3:GetObject` **only** to the CloudFront Distribution ARN via **Origin Access Control (OAC)**.
-  - **Uploads:** Backend generates short-lived (5–10 min) Presigned PUT URLs using EC2 IAM Instance Role (`s3:PutObject` scoped to `stores/*` and `products/*`), never exposing permanent credentials to the browser.
-- **Redis Hosting (`OD-07`):** Dockerized Redis on EC2 (`maxmemory`, `allkeys-lru`) for cache-only data; `/health/ready` reports Redis as `degraded` if unavailable while catalog falls back to PostgreSQL. Scale-up path: Amazon ElastiCache.
-- **Secrets & Startup Guard:** Secrets injected via AWS SSM Parameter Store / Secrets Manager. Express startup fails fast if `NODE_ENV=production` and `PAYMENT_PROVIDER=mock` or Stripe keys are missing.
+  - `Block All Public Access = ON`; S3 CORS allows `POST` from exact frontend origins (`ExposeHeaders: ["ETag"]`); Bucket Policy enforces `aws:SecureTransport = true` and grants `s3:GetObject` **only** to the CloudFront Distribution ARN on **`published/*` prefix** via **Origin Access Control (OAC)** (`quarantine/*` is never publicly accessible).
+  - **Uploads:** Backend generates short-lived (5–10 min) **Presigned POST** policies into `quarantine/{storeId}/{uuid}` (`content-length-range: 1..5242880`, MIME allowlist), verifies `HeadObject` + checksum + magic bytes, promotes via `CopyObject` to immutable `published/`, and deletes `quarantine/`. EC2 IAM Instance Role grants `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` scoped to `quarantine/*` and `published/*`, plus `AmazonSSMManagedInstanceCore` and `ssm:GetParametersByPath`.
+- **Redis Hosting (`OD-07`):** Dockerized Redis on EC2 (`maxmemory 256mb`, `allkeys-lru`, `--save "" --appendonly no`) with fail-fast client timeouts (`connectTimeout: 1000`, `commandTimeout: 500`, `enableOfflineQueue: false`); `/health/ready` reports Redis as `degraded` if unavailable while catalog falls back to PostgreSQL. Scale-up path: Amazon ElastiCache.
+- **Secrets, OIDC & Cost Guard:** Secrets injected via AWS SSM Parameter Store into `chmod 600 .env.prod` (never committed); GitHub Actions OIDC trust policy restricts `sub` to `repo:deepanshu6s/Storefront:ref:refs/heads/master`; configure AWS Budgets alert ($5–$10/mo). Express startup fails fast if `NODE_ENV=production` and `PAYMENT_PROVIDER=mock` or Stripe keys are missing.
 
 ---
 

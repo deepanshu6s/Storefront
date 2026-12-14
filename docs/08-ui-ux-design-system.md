@@ -20,7 +20,7 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 | Name | Hex | Deliberate Role | Contrast Note (vs `#FFFFFF` / `#FAF9F7`) |
 |---|---|---|---|
 | **Deep Teal** | `#30525C` | Primary Brand & Structural Anchor — headers, active nav, primary dark buttons | **~8.3:1** on `#FAF9F7` (AAA normal text) |
-| **Sea Teal** | `#09A1A1` | Primary Interactive Accent — focus rings, icons, borders, active indicators | **~3.2:1** on white (passes 1.4.11 non-text ≥ 3:1; **never used for small body text**) |
+| **Sea Teal** | `#09A1A1` | Primary Interactive Accent — focus rings, icons, borders, active indicators on `#FFFFFF` / `#FAF9F7` | **~3.17:1** on white (passes 1.4.11 ≥ 3:1 on white/canvas; **never use for small text or on `#F2F0EC` subtle surfaces**—use `#30525C` / `#0F766E` on subtle backgrounds) |
 | **Ocean Blue** | `#5484A4` | Secondary Interactive / Data Viz — chart series, secondary accents | **~4.1:1** on white (use ≥ 18pt/14pt bold or borders/charts; pair with `#1B2A2F` text) |
 | **Soft Blue** | `#ACC0D3` | Subtle Highlight & Tint — info banners, selected row tint (15–25% opacity) | Light surface tint (**never used as text foreground**) |
 | **Warm Sand** | `#F6C992` | Editorial Warmth & Attention — editorial bands, low-stock warning surface | Light surface tint (**never used as text foreground**; pair with `#1B2A2F` or `#9A5B13`) |
@@ -37,7 +37,7 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 | `--text-secondary` | `#4A5D63` | Captions, metadata, table sublabels (**> 6.5:1** vs `#FFFFFF`) |
 | `--text-on-dark` | `#FAF9F7` | Text on `#30525C` Deep Teal buttons/headers (**> 8:1**) |
 | `--status-success` | `#0F766E` | Paid, Delivered, In Stock (**> 5.3:1** on white) |
-| `--status-warning` | `#9A5B13` | Low Stock, Pending (**> 5.0:1** on white; paired with `#F6C992` 25% tint) |
+| `--status-warning` | `#854D0E` | Low Stock, Pending (**> 6.0:1** on white and **> 4.5:1** on `#F6C992` 25% tint) |
 | `--status-error` | `#9F2D46` | Out of Stock, Failed, Rejected (**> 6.4:1** on white; paired with `#D396A6` 20% tint) |
 
 ---
@@ -47,14 +47,14 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 - **Editorial Display Font:** **`Fraunces`** (serif with high warmth and editorial character for Storefront hero headlines, collection headers, and product titles).
 - **Interface & Operational Font:** **`Inter`** (high x-height, crisp legibility across forms, dense vendor/admin tables, and navigation).
 - **Monospace / Tabular Numerals:** **`JetBrains Mono`** with `font-variant-numeric: tabular-nums` for SKUs, INR prices, stock counts, GST rates, and order IDs so numeric columns align vertically.
-- **INR Currency Formatting (`OD-08`):** API returns integer **paise** (`BIGINT`). Presentation formats `paise / 100` using `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })` (e.g., `₹1,250.00`).
+- **INR Currency Formatting (`OD-08` & `BigInt` Precision):** API returns base-10 integer **paise** strings (`BIGINT`). Presentation formats `BigInt` paise without `Number` precision loss (splitting `BigInt(paise) / 100n` and `BigInt(paise) % 100n` before `Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' })`, e.g., `₹1,250.00`).
 - **Scale & Grid:** `12px` (xs), `14px` (sm/tables), `16px` (base), `20px` (h4), `24px` (h3), `32px` (h2), `44px` (h1); 4px spacing base; 12-column desktop grid (`max-width: 1320px`, `24px` gutter); breakpoints `sm: 640px`, `md: 768px`, `lg: 1024px`, `xl: 1280px`.
 
 ---
 
 ## 4. Accessibility & Routing Separation
 
-- **WCAG 2.2 AA:** `2px solid #09A1A1` focus ring (`2px` offset), `scroll-padding-top` for sticky headers (SC 2.4.11 Focus Not Obscured), `Escape` to close modals/drawers, `aria-live="polite"` for cart/toast updates, explicit `<label>` + `aria-describedby` errors, `aria-sort` on sortable tables.
+- **WCAG 2.2 AA:** `2px solid #09A1A1` focus ring (`2px` offset; `#30525C` on `#F2F0EC`), **Skip to main content** link (SC 2.4.1), `scroll-padding-top` for sticky headers and `scroll-padding-bottom` on mobile PDP for sticky bottom Add-to-Cart bar (SC 2.4.11 Focus Not Obscured), `>= 24×24px` interactive target sizes (SC 2.5.8), `Escape` + focus trapping + focus restoration on modals/drawers, milestone-only `aria-live="polite"` announcements for checkout timer (5m, 1m, expired—never every second), explicit `<label>` + `aria-describedby` errors, `aria-sort` on sortable tables.
 - **Browser Routes vs. API Routes:** Frontend browser routes (`/`, `/products/:slug`, `/categories/:slug`, `/stores/:slug`, `/cart`, `/checkout`, `/vendor/*`, `/admin/*`) never collide with backend REST endpoints (`/api/v1/...`, `/api/v1/webhooks/stripe`).
 
 ---
@@ -69,8 +69,8 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 - **States:** Shimmer skeletons matching 4:5 cards; empty catalog fallback; retryable error banner without breaking nav.
 
 ### 2. Product Detail Page (`/products/:slug`)
-- **Structure & Hierarchy:** Breadcrumb (`Home / Category / Product`), 2-column split (left: 4:5 image gallery with thumbnails; right: Vendor store link, `Fraunces` title, `JetBrains Mono` SKU & `₹` price, variant chips, live stock badge, quantity stepper, `#30525C` **Add to Cart** CTA, description & demo tax note).
-- **Interaction:** Selecting a variant updates SKU, price, and live availability (`In Stock`, `Low Stock (N left)`, `Out of Stock` disables CTA).
+- **Structure & Hierarchy:** Breadcrumb (`Home / Category / Product`), 2-column split (left: `4:5` or `1:1` gallery with `object-contain` `#F2F0EC` matting so wide/square products are never clipped; right: Vendor store link, `Fraunces` title, `JetBrains Mono` SKU & `₹` price, variant chips, **currently listed availability estimate** badge, quantity stepper, `#30525C` **Add to Cart** CTA, description & demo tax note).
+- **Interaction:** Selecting a variant updates SKU, price, and currently listed availability (`In Stock`, `Low Stock (N left)`, `Out of Stock` disables CTA; confirmed availability is enforced atomically at checkout).
 - **Desktop / Mobile:** 60/40 sticky gallery-and-buy-box on desktop; stacked gallery + sticky bottom Add-to-Cart bar on mobile.
 - **States:** Variant skeleton, `404` product-not-found editorial state, optimistic cart feedback with `aria-live` toast.
 
@@ -81,12 +81,13 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 
 ### 4. Customer Cart & Checkout (`/cart`, `/checkout`, `/checkout/result`)
 - **Structure & Hierarchy:** Multi-vendor grouped cart (items grouped by Vendor Store with per-store subtotal & flat/free-threshold shipping preview). Checkout splits into left (Saved Indian Address selector with 6-digit PIN & state, per-vendor suborder breakdown + **Demo GST Tax Breakdown (`CGST`/`SGST` or `IGST`, clearly labelled as demonstration)**, Stripe Payment Element for **test-mode cards only**) and right (sticky Order Summary + 15-minute reservation countdown once initiated).
-- **Interaction:** `POST /api/v1/checkout` with `Idempotency-Key` $\rightarrow$ polls `/payment-session` if outbox initializing $\rightarrow$ confirms Stripe Element $\rightarrow$ `/checkout/result` polls server order status (`PAID` only via webhook). Failed card attempt shows inline retry without losing reservation.
+- **Interaction & Edge States:** `POST /api/v1/checkout` (`Idempotency-Key`) returns `202 Accepted` $\rightarrow$ polls `/orders/:orderId/payment-session` while initialization is pending (with timeout fallback + retry button after 15s) $\rightarrow$ mounts Stripe Elements (or shows clear unavailable/retry banner if Stripe is unreachable) $\rightarrow$ handles 3DS `requires_action` seamlessly $\rightarrow$ page refresh resumes active order/session state from server (`GET /orders/:orderId/payment-session`). If the 15m reservation hits `00:00`, disables Payment Element and offers **"Return to Cart & Re-check Stock"**. `/checkout/result` polls `GET /orders/:orderId` (`PAID` only via webhook; after 20s shows non-blocking pending-confirmation notice). Empty `/cart` shows editorial empty state with Browse Catalog CTA.
+- **Refund Display Rule:** Order/suborder UI **never** displays money as `Refunded` while `refunds.status` is `PENDING` or `PROCESSING`; show `Cancellation Pending` / `Refund Pending` badge until `refunds.status === 'SUCCEEDED'`.
 - **Desktop / Mobile:** 65/35 2-column checkout on desktop; single column with collapsible summary accordion on mobile.
 
 ### 5. Vendor Overview Dashboard (`/vendor`)
 - **Structure & Nav:** 240px collapsible `#30525C` left sidebar (Overview, Products, Inventory, Orders, Ledger, Settings) + compact top utility bar ("Back to Storefront" link for multi-role user).
-- **Hierarchy & Data:** 4 KPI cards (`tabular-nums`: Gross Sales `₹`, Active Orders, Low-Stock SKUs, **Net Vendor Payable `₹` — Clearly labelled as Simulated Portfolio Ledger, Not Bank Transfer**), Recharts revenue trend (`#30525C` / `#09A1A1`), actionable Low-Stock table.
+- **Hierarchy & Data:** 4 KPI cards (`tabular-nums`: Gross Sales `₹`, Active Orders, Low-Stock SKUs, **Net Vendor Payable — Demonstration Ledger `₹`**, prominently distinguished from *"Actual money transferred to a bank account"*), accessible SVG revenue trend chart (with `<title>`, keyboard tooltips, and tabular data fallback), actionable Low-Stock table. All Vendor/Admin consoles (Screens 5–10) include skeleton loaders, empty states, API error/retry banners, S3 quarantine upload progress/rejection feedback, `409 Conflict` concurrent-state alerts, and responsive tablet (`md`–`lg`) collapsible sidebar.
 - **Desktop / Mobile:** 4-col KPI row + 2-col chart/table on desktop; stacked cards + horizontal-scroll tables on mobile.
 
 ### 6. Vendor Inventory Console (`/vendor/inventory`)
@@ -115,7 +116,7 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 | STOREFRONT   Categories  Vendors   [ Search products... ]   Cart (2)  |
 +-----------------------------------------------------------------------+
 | [ Editorial Hero: Fraunces H1 ]        | [ 4:5 Featured Product Img ] |
-| Curated Indian Craft & Goods           |                              |
+| Curated Goods from Independent Vendors |                              |
 | [ Browse Catalog (#30525C) ]           |                              |
 +-----------------------------------------------------------------------+
 | WARM SAND (#F6C992 tint) FEATURED VENDORS STRIP                       |

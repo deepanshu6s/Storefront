@@ -11,7 +11,7 @@
 - **Base Path:** `/api/v1` (strictly separated from frontend browser routes `/`, `/products/:slug`, `/categories/:slug`, `/stores/:slug`, `/cart`, `/checkout`, `/vendor/*`, `/admin/*` defined in `DOC-08`).
 - **Content-Type & Raw-Body Middleware Order:** `application/json` for all routes except `POST /api/v1/webhooks/stripe`, which **must be mounted before `express.json()`** using `express.raw({ type: 'application/json' })` so `stripe.webhooks.constructEvent()` receives the exact unparsed request buffer.
 - **Validation:** Every request (`params`, `query`, `body`) is validated with Zod schemas before reaching controllers.
-- **Monetary Representation (`OD-08`):** All API request/response monetary fields use integer **INR paise** (`*_minor` fields, `1 INR = 100 paise`) with `"currency": "INR"`. Never accept or return floating-point currency amounts.
+- **Monetary Representation (`OD-08` & JS/JSON Precision):** All API request/response monetary fields (`*_minor`, `1 INR = 100 paise`) are serialized as **base-10 integer strings** (e.g., `"total_minor": "125000"`) with `"currency": "INR"`, avoiding JavaScript `Number` precision loss above `Number.MAX_SAFE_INTEGER`. Validate incoming monetary strings with Zod `z.string().regex(/^\d+$/)`. Never accept or return floating-point currency amounts.
 - **OpenAPI:** An OpenAPI 3.1 specification will be generated/maintained alongside route definitions in Phase 2+.
 
 ### Standard Success & Paginated Response Envelope
@@ -43,7 +43,11 @@
 - **Filtering:** `?category=electronics&minPrice=1000&maxPrice=50000&storeId=...&inStock=true&q=ceramic`.
 
 ### Idempotency
-- `POST /api/v1/checkout` requires an `Idempotency-Key` header (UUID) stored on `orders.idempotency_key` to prevent duplicate orders/reservations on network retries.
+- `POST /api/v1/checkout` requires an `Idempotency-Key` header (UUIDv4; missing/invalid returns `400 INVALID_IDEMPOTENCY_KEY`), persisted in `checkout_idempotency_keys` scoped to `(customer_id, idempotency_key)` with a SHA-256 `request_fingerprint`:
+  - Same customer + same key + same fingerprint (`COMPLETED`) $\rightarrow$ returns stored `202` order/session response.
+  - Same customer + same key + different fingerprint $\rightarrow$ returns `422 IDEMPOTENCY_PAYLOAD_MISMATCH`.
+  - Concurrent in-flight request with same key $\rightarrow$ returns `409 CHECKOUT_IN_PROGRESS` (`Retry-After: 1`).
+  - Different customers using the same UUID never collide.
 - `POST /api/v1/webhooks/stripe` is idempotent via `webhook_events.stripe_event_id`.
 
 ---
@@ -78,24 +82,25 @@
 | `POST` | `/cart/items` | Customer / Vendor | Add variant & quantity to cart |
 | `PATCH` | `/cart/items/:itemId` | Customer / Vendor | Update item quantity |
 | `DELETE` | `/cart/items/:itemId` | Customer / Vendor | Remove item from cart |
-| `POST` | `/checkout` | Customer / Vendor | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required) |
-| `GET` | `/orders` | Customer / Vendor | List customer's own orders |
-| `GET` | `/orders/:orderId` | Customer / Vendor (Own) | Full order + vendor suborders + demo tax breakdown + payment status |
-| `GET` | `/orders/:orderId/payment-session` | Customer / Vendor (Own) | Poll/retrieve `client_secret` (via `PaymentProvider.retrievePaymentIntent()`) & `payments.status` from outbox initialization |
-| `POST` | `/orders/:orderId/retry-payment` | Customer / Vendor (Own) | Create replacement PaymentIntent only when `orders.status='PENDING_PAYMENT'`, reservation is active, and prior intent is `CANCELED` |
-| `POST` | `/orders/:orderId/vendor-orders/:voId/cancel` | Customer / Vendor (Own) | Cancel unshipped suborder & trigger refund |
-| `POST` | `/orders/:orderId/vendor-orders/:voId/refund-request` | Customer / Vendor (Own) | Request post-shipment/delivery refund (and `return_requests` if physical return) |
+| `POST` | `/checkout` | Customer (incl. Vendor-as-Customer) | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required); returns **`202 Accepted`** `{ order_id, payment_id, status: 'INITIALIZING', expires_at }` *(or `201` if fast-path completes)* |
+| `GET` | `/orders` | Customer | List customer's own orders |
+| `GET` | `/orders/:orderId` | Customer (`orders.customer_id === req.user.id`) | Full order + vendor suborders + demo tax breakdown + payment/refund status |
+| `GET` | `/orders/:orderId/payment-session` | Customer (`orders.customer_id === req.user.id`) | Poll/retrieve `payments.status` & `client_secret` (fetched via `PaymentProvider.retrievePaymentIntent()`, never stored in DB) |
+| `POST` | `/orders/:orderId/retry-payment` | Customer (`orders.customer_id === req.user.id`) | Create replacement PaymentIntent only when `orders.status='PENDING_PAYMENT'`, reservation is active, and prior intent is `CANCELED` |
+| `POST` | `/orders/:orderId/vendor-orders/:voId/cancel` | Customer (`orders.customer_id === req.user.id`) | Cancel unshipped suborder (`CANCELLATION_PENDING` + refund outbox) |
+| `POST` | `/orders/:orderId/vendor-orders/:voId/refund-request` | Customer (`orders.customer_id === req.user.id`) | Request item-level post-shipment/delivery refund (`items: [{ order_item_id, quantity, reason_code }]`, plus `return_requests` if physical return) |
+| `GET` | `/orders/:orderId/returns` | Customer (`orders.customer_id === req.user.id`) | List customer's RMAs and item-level return statuses for an order |
 
 ### 2.4 Vendor Operations (`/api/v1/vendor`) — *Vendor Role + Store Ownership Enforced*
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/vendor/applications` | Customer | Submit vendor onboarding application |
+| `POST` | `/vendor/applications` | Customer (Non-Vendor) | Submit vendor onboarding application (blocked if user already holds `VENDOR` role or store) |
 | `GET` | `/vendor/applications/me` | Authenticated | Check own application status |
-| `GET / PATCH` | `/vendor/store` | Vendor (Active) | View/update own store profile (verifies `logo_s3_key`/`banner_s3_key` via `HeadObject` + magic bytes) |
-| `POST` | `/vendor/uploads/presign` | Vendor (Active) | Get direct-to-S3 presigned PUT URL (requires `mimeType` & `fileSizeBytes <= 5 MB`; signed `ContentLength` + `ContentType`) |
+| `GET / PATCH` | `/vendor/store` | Vendor (Active) | View/update own store profile (verifies quarantine `logo_s3_key`/`banner_s3_key` via `HeadObject` + checksum + magic bytes, promotes to `published/`) |
+| `POST` | `/vendor/uploads/presign` | Vendor (Active) | Get direct-to-S3 **Presigned POST** policy into `quarantine/{storeId}/{uuid}` (`content-length-range: 1..5242880`, MIME allowlist) |
 | `GET / POST` | `/vendor/products` | Vendor (Active) | List own products / create product |
-| `PATCH / DELETE` | `/vendor/products/:productId` | Vendor (Own) | Edit or archive own product |
-| `POST` | `/vendor/products/:productId/images` | Vendor (Own) | Verify uploaded S3 key (`stores/{storeId}/`, `HeadObject` <= 5 MB, magic bytes; deletes S3 object on failure) & attach `product_images` |
+| `PATCH / DELETE` | `/vendor/products/:productId` | Vendor (Active + Own) | Edit or archive own product |
+| `POST` | `/vendor/products/:productId/images` | Vendor (Active + Own) | Verify `quarantine/` object (`HeadObject` <= 5 MiB, checksum, magic bytes), promote via `CopyObject` to immutable `published/`, delete quarantine, attach `product_images` |
 | `PATCH / DELETE` | `/vendor/products/:productId/images/:imageId` | Vendor (Own) | Reorder / set primary / delete product image |
 | `POST / PATCH` | `/vendor/products/:productId/variants/:variantId?` | Vendor (Own) | Manage variants, SKUs, INR paise prices & tax profile |
 | `GET` | `/vendor/inventory` | Vendor (Active) | List inventory levels & low-stock flags |
@@ -106,6 +111,7 @@
 | `PATCH` | `/vendor/orders/:voId/fulfillment` | Vendor (Own) | Transition `PAID -> PROCESSING -> SHIPPED -> DELIVERED` |
 | `GET` | `/vendor/analytics` | Vendor (Active) | Store revenue, order counts, top SKUs |
 | `GET` | `/vendor/ledger` | Vendor (Active) | View own `vendor_ledger_entries`, net payable, & simulated settlement history |
+| `GET` | `/vendor/returns` | Vendor (Active) | List RMAs and item-level return statuses for own store |
 | `POST` | `/vendor/returns/:returnId/decision` | Vendor (Own) | Authorize (`AUTHORIZED`, issues RMA) or reject (`REJECTED`) a `REQUESTED` return |
 | `POST` | `/vendor/returns/:returnId/receive` | Vendor (Own) | Mark an `AUTHORIZED` return as physically `RECEIVED` |
 | `POST` | `/vendor/returns/:returnId/inspect` | Vendor (Own) | Record physical return inspection (`INSPECTED_RESTOCKABLE` / `INSPECTED_NON_RESTOCKABLE`) |
@@ -117,17 +123,21 @@
 | `GET` | `/admin/vendor-applications` | Admin | List pending/reviewed vendor applications |
 | `POST` | `/admin/vendor-applications/:id/approve` | Admin | Approve application & activate store |
 | `POST` | `/admin/vendor-applications/:id/reject` | Admin | Reject application with reason |
-| `GET / PATCH` | `/admin/vendors/:storeId/status` | Admin | Suspend or reactivate vendor store |
-| `GET / POST / PATCH` | `/admin/categories/:id?` | Admin | Manage marketplace categories |
-| `GET / PATCH` | `/admin/products/:productId/moderate` | Admin | Moderate/unpublish policy-violating products |
-| `GET` | `/admin/orders` | Admin | Marketplace-wide order & payment monitoring |
-| `GET` | `/admin/reconciliation` | Admin | List `payment_reconciliation_records` (e.g., late-webhook stock conflicts) |
-| `POST` | `/admin/reconciliation/:id/resolve` | Admin | Resolve reconciliation anomaly (e.g., trigger/record refund) |
-| `GET` | `/admin/refund-requests` | Admin | List refund requests |
-| `POST` | `/admin/refund-requests/:id/decision` | Admin | Approve (triggers `PaymentProvider.createRefund`) or reject (`review_notes` required) |
-| `GET` | `/admin/ledger` | Admin | Marketplace-wide `vendor_ledger_entries` & simulated settlement controls |
-| `POST` | `/admin/settlements/simulate` | Admin | Mark eligible vendor payable as `SETTLED_SIMULATED` (portfolio demo only) |
-| `GET / POST / PATCH` | `/admin/tax-profiles/:id?` | Admin | Manage configurable demo GST tax profiles |
+| `GET / PATCH` | `/admin/vendors/:storeId/status` | Super Admin | Suspend or reactivate vendor store |
+| `GET / POST / PATCH` | `/admin/categories/:id?` | Admin Ops / Super | Manage marketplace categories |
+| `GET / PATCH` | `/admin/products/:productId/moderate` | Admin Ops / Super | Moderate/unpublish policy-violating products |
+| `GET` | `/admin/orders` | Admin Ops / Super | Marketplace-wide order & payment monitoring |
+| `GET` | `/admin/reconciliation` | Admin Ops / Super | List `payment_reconciliation_records` (e.g., late-webhook stock conflicts) |
+| `POST` | `/admin/reconciliation/:id/resolve` | Admin Ops / Super | Resolve reconciliation anomaly (e.g., trigger/record refund) |
+| `GET` | `/admin/outbox-events` | Admin Ops / Super | List `outbox_events` (filterable by `status=FAILED_PERMANENTLY`) |
+| `POST` | `/admin/outbox-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` outbox event (audit-logged) |
+| `GET` | `/admin/webhook-events` | Admin Ops / Super | List `webhook_events` (filterable by `processing_status=FAILED_PERMANENTLY`) |
+| `POST` | `/admin/webhook-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` webhook inbox event (audit-logged) |
+| `GET` | `/admin/refund-requests` | Admin Ops / Super | List refund requests |
+| `POST` | `/admin/refund-requests/:id/decision` | Admin Ops / Super | Approve (triggers `CREATE_REFUND` outbox) or reject (`review_notes` required) |
+| `GET` | `/admin/ledger` | Admin Ops / Super | Marketplace-wide `vendor_ledger_entries` & simulated settlement controls |
+| `POST` | `/admin/settlements/simulate` | Super Admin | Mark eligible vendor payable as `SETTLED_SIMULATED` (portfolio demo only) |
+| `GET / POST / PATCH` | `/admin/tax-profiles/:id?` | Super Admin | Manage configurable demo GST tax profiles |
 | `GET` | `/admin/users` | Admin | List marketplace users, roles, and active status |
 | `PATCH` | `/admin/users/:userId/status` | Admin | Activate or deactivate user account (revokes all refresh tokens) |
 | `GET` | `/admin/audit-logs` | Admin | Query immutable administrative audit trail |

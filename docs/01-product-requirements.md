@@ -33,12 +33,12 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 - **FR-CUST-01:** Register, log in, log out, and manage profile details (name, email, password).
 - **FR-CUST-02:** Browse marketplace homepage, curated collections, categories, and individual vendor store pages.
 - **FR-CUST-03:** Search products by keyword; filter by category, price range, vendor, availability; sort by relevance, price, newest.
-- **FR-CUST-04:** View product detail page showing vendor attribution, variants (e.g., size/color/option), SKU, INR pricing, real-time stock availability, and CloudFront OAC / S3-hosted images.
+- **FR-CUST-04:** View product detail page showing vendor attribution, variants (e.g., size/color/option), SKU, INR pricing, currently listed stock availability estimate (with confirmed availability enforced atomically at checkout), and CloudFront OAC / S3-hosted images.
 - **FR-CUST-05:** Manage persistent shopping cart: add items (across multiple vendors), update quantities, remove items, view per-vendor grouping and totals.
 - **FR-CUST-06:** Manage saved Indian delivery addresses (create, edit, delete, set default; state, state code, 6-digit PIN code, `IN`).
 - **FR-CUST-07:** Execute multi-vendor INR checkout: validate stock, reserve inventory atomically, capture item/order demo tax snapshots, create parent order + vendor suborders, and pay via Stripe Test Mode (or retry failed card attempts within reservation window).
 - **FR-CUST-08:** View order confirmation (driven by verified webhook/server payment state, not blind redirect trust), order history, and detailed order breakdown including per-vendor fulfillment status and tax breakdown.
-- **FR-CUST-09:** Request order/suborder cancellation (pre-shipment) or post-delivery refund request according to defined eligibility rules.
+- **FR-CUST-09:** Request order/suborder cancellation (pre-shipment) or item-level post-delivery return/refund request (`refund_request_items`, `return_request_items`) according to defined eligibility rules.
 
 ### 3.2 Vendor Functionality (`FR-VEND`)
 - **FR-VEND-01:** Submit a vendor onboarding application (store name, description, business contact, origin state/code for demo tax context).
@@ -48,7 +48,7 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 - **FR-VEND-05:** View inventory levels (`on_hand`, `reserved`, `available`), configure low-stock thresholds, and view low-stock alerts.
 - **FR-VEND-06:** Record explicit inventory adjustments (restock, damage, shrinkage, correction) with reason codes and immutable movement history.
 - **FR-VEND-07:** View incoming vendor suborders (strictly isolated to own store), confirm/pack/ship items, enter tracking details, and update fulfillment statuses.
-- **FR-VEND-08:** View vendor analytics dashboard and own `vendor_ledger_entries` (gross sales, commission, refund deductions, net vendor payable, simulated settlement history—explicitly distinguished from real bank transfers).
+- **FR-VEND-08:** View vendor analytics dashboard and own auditable `vendor_ledger_entries` payable subledger (gross sales, commission, shipping allocation, refund/cancellation reversals, net vendor payable, simulated settlement history—explicitly distinguished from real bank transfers).
 
 ### 3.3 Admin Functionality (`FR-ADMIN`)
 - **FR-ADMIN-01:** View marketplace-wide KPIs (GMV, active vendors, orders, payment health, low-stock anomalies).

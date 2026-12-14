@@ -58,6 +58,8 @@ All research was conducted against official documentation during Phase 0. No fin
 - **Findings (Retrieved `2026-12-13` from Official Stripe Docs & Support):**
   - `stripe.webhooks.constructEvent(rawBody, sig, webhookSecret)` requires the **exact unparsed raw request body** (`express.raw({ type: 'application/json' })`). Global `express.json()` middleware must not parse the webhook route beforehand.
   - **Stripe PaymentIntent Statuses:** `requires_payment_method` (initial or after a failed payment attempt—intent remains reusable), `requires_confirmation`, `requires_action` (e.g., 3DS authentication), `processing`, `requires_capture`, `succeeded`, and `canceled`.
+  - **Stripe Idempotency Retention & Metadata Search:** Stripe API v1 retains `Idempotency-Key` entries for **at least 24 hours** (max 255 chars; requires identical parameters). Beyond 24h, keys are purged—recovery must check `payment_intents/search` via attached `metadata` (`payment_id`, `order_id`) or reconcile manually rather than blindly retrying creation.
+  - **Stripe Refund Webhooks:** `charge.refunded` sets `refunded === true` only on full refunds (check `charge.amount_refunded` for partials); also subscribe to `refund.created`, `refund.updated`, and `refund.failed` for per-refund tracking.
   - **Stripe India Account & Marketplace Restrictions:**
     - New Stripe accounts in India are **invite-only**, focused on international expansion, with entity-specific KYC/compliance (Company, LLP, Sole Proprietorship; PAN, Aadhaar/Voter ID, IEC for physical goods exports, RBI purpose codes).
     - **Separate Charges and Transfers** and standalone transfers to connected accounts are **not supported** for India-based Stripe Connect accounts; cross-border payouts are restricted outside US, Canada, UK, EEA, and Switzerland.
@@ -66,6 +68,9 @@ All research was conducted against official documentation during Phase 0. No fin
 - **References:**
   - Stripe Webhooks Signature Verification: `https://docs.stripe.com/webhooks/signature`
   - Stripe PaymentIntent Lifecycle: `https://docs.stripe.com/payments/paymentintents/lifecycle`
+  - Stripe Idempotent Requests (24h Retention): `https://docs.stripe.com/api/idempotent_requests`
+  - Stripe PaymentIntent Search & Metadata: `https://docs.stripe.com/api/payment_intents/search`
+  - Stripe Refund Webhooks: `https://docs.stripe.com/api/refunds`
   - Stripe India Support for Marketplaces: `https://support.stripe.com/questions/stripe-india-support-for-marketplaces`
   - Details Needed to Create an Account with Stripe in India: `https://support.stripe.com/questions/details-needed-to-create-an-account-with-stripe-in-india`
   - Supported Payment Methods, Currencies, and Businesses for Stripe Accounts in India: `https://support.stripe.com/questions/supported-payment-methods-currencies-and-businesses-for-stripe-accounts-in-india`
@@ -78,13 +83,13 @@ All research was conducted against official documentation during Phase 0. No fin
 - **References:**
   - Docker Node.js Best Practices & Multi-Stage Builds: `https://docs.docker.com/build/building/multi-stage/`
 
-### 1.6 AWS S3 Presigned PUT URLs & CloudFront OAC
+### 1.6 AWS S3 Presigned POST (`content-length-range`) & CloudFront OAC
 - **Findings (Verified via AWS S3 & CloudFront Documentation):**
-  - Presigned URLs inherit the signing IAM role's permissions; keep expirations short (5–15 minutes) and enforce `aws:SecureTransport = true` via bucket policy.
-  - For **Presigned PUT** (`PutObjectCommand`), S3 enforces an exact byte size only when `ContentLength` and `ContentType` are included in the SigV4 signed headers (rejecting mismatched uploads). S3 presigned URLs must target the S3 endpoint directly—never routed through CloudFront OAC, which re-signs origin requests with OAC credentials.
-  - Public catalog reads are served via **CloudFront OAC** (`s3:GetObject` granted exclusively to the CloudFront distribution ARN), eliminating expiring presigned GET URLs.
+  - Presigned authorizations inherit the signing IAM role's permissions; keep expirations short (5–15 minutes) and enforce `aws:SecureTransport = true` via bucket policy.
+  - **`@aws-sdk/s3-presigned-post` (`createPresignedPost`):** Natively enforces `["content-length-range", 1, 5242880]` and `Content-Type` conditions directly on S3 (`Fields` + `Conditions`), preventing oversized uploads even from modified clients. Presigned uploads must target S3 directly—never routed through CloudFront OAC.
+  - **CloudFront OAC Prefix Isolation:** Grant `s3:GetObject` exclusively to the CloudFront distribution ARN on `published/*` only, keeping `quarantine/*` strictly private until magic-byte/checksum promotion.
 - **References:**
-  - AWS S3 Presigned URLs: `https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html`
+  - AWS S3 Presigned POST / SDK v3: `https://docs.aws.amazon.com/AmazonS3/latest/API/RESTObjectPOST.html`
   - AWS CloudFront OAC: `https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html`
 
 ### 1.7 GitHub Actions OIDC with AWS

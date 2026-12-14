@@ -10,7 +10,7 @@
 
 ### 1.1 Customer Journey: Discovery to Multi-Vendor Order & Refund
 1. **Browse & Search:** Guest/Customer visits homepage, filters by category/price/vendor, or searches keywords (served via Redis cache-aside).
-2. **Inspect Product:** Opens product detail page, inspects vendor store badge, selects variant (e.g., Size M / Ocean Blue), sees live availability (`In Stock`, `Low Stock (3 left)`, or `Out of Stock`).
+2. **Inspect Product:** Opens product detail page (`/products/:slug`), inspects vendor store badge, selects variant (e.g., Size M / Ocean Blue), sees currently listed availability estimate (`In Stock`, `Low Stock (3 left)`, or `Out of Stock`; confirmed availability is enforced atomically at checkout).
 3. **Cart Management:** Adds Item A (Vendor 1) and Item B (Vendor 2) to cart. Cart UI groups items by vendor and shows subtotal.
 4. **Checkout Initiation:** Customer selects/creates a saved shipping address and clicks **Proceed to Payment**.
    - Backend starts a short PostgreSQL transaction, locks target inventory rows in deterministic order (`ORDER BY variant_id ASC FOR UPDATE`), verifies `available >= qty`, creates parent `orders` + `vendor_orders` + `order_items` (with demo tax snapshots), increments `inventory.reserved`, inserts `stock_reservations` (15-min TTL) referencing `orders.id`, creates `payments` (`INITIALIZING`) + `outbox_events`, and commits.
@@ -45,15 +45,17 @@ Legend: **Yes** = Allowed | **Own** = Allowed only for resources owned by the ac
 | Manage own profile, sessions & saved addresses | Unauth | Own | Own | Own | Own |
 | Manage shopping cart & checkout | Unauth | Own | Own | No* | No* |
 | View own orders & request cancellation/refund | Unauth | Own | Own | Yes (Read) | Yes |
-| Submit vendor application | Unauth | Yes | No** | No | No |
-| Manage store profile & branding | Unauth | No | Own | Read | Yes (Suspend) |
+| Submit vendor application | Unauth | Yes (Non-Vendor) | No** | No | No |
+| Manage store profile & branding | Unauth | No | Own | Read | Yes (Suspend/Reactivate) |
 | Create / edit / archive products & SKUs | Unauth | No | Own | Moderate | Moderate |
 | View / adjust inventory & movements | Unauth | No | Own | Read | Read |
 | View & fulfill vendor suborders | Unauth | No | Own | Read | Read |
-| Approve / reject / suspend vendors | Unauth | No | No | Yes | Yes |
+| Approve / reject vendor applications | Unauth | No | No | Yes | Yes |
+| Suspend / reactivate vendor stores | Unauth | No | No | No | Yes |
 | Manage marketplace categories | Unauth | No | No | Yes | Yes |
 | Issue Stripe refunds | Unauth | No | No | Yes (Approval) | Yes |
-| Manage admin roles / system settings | Unauth | No | No | No | Yes |
+| Replay dead-letter webhook/outbox events | Unauth | No | No | Yes | Yes |
+| Manage admin roles / tax profiles / simulated settlements | Unauth | No | No | No | Yes |
 | View audit logs | Unauth | No | No | Yes | Yes |
 
 *\*Admins should not place orders using privileged admin accounts; separate customer accounts are used for purchasing.*  

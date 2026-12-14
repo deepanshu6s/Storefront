@@ -48,7 +48,7 @@ stateDiagram-v2
 ```
 
 - **Rule:** Browser redirect to `/checkout/result` **never** transitions an order to `PAID`. Only a signature-verified Stripe webhook (`payment_intent.succeeded`) or explicit server-side Stripe reconciliation transitions `PENDING_PAYMENT` $\rightarrow$ `PAID`.
-- **Parent Status Aggregation Rule:** Parent `orders.status` transitions to `REFUNDED` when every `vendor_orders` row is either `REFUNDED` or post-payment `CANCELLED` (with succeeded refund), and `PARTIALLY_REFUNDED` when at least one (but not all) is `REFUNDED` or post-payment `CANCELLED`.
+- **Confirmed-Refund-Only Rule:** Parent `orders.status` **never** transitions to `PARTIALLY_REFUNDED` or `REFUNDED` while `refunds.status` is `'PENDING'` or `'PROCESSING'`. It transitions to `REFUNDED` only when all `vendor_orders` have `status IN ('REFUNDED', 'CANCELLED')` **and** their associated `refunds.status = 'SUCCEEDED'` (or `RECONCILIATION_REQUIRED` refund succeeds), and to `PARTIALLY_REFUNDED` when at least one (but not all) suborder refund has `refunds.status = 'SUCCEEDED'`.
 
 ### 1.4 Vendor Suborder Fulfillment Lifecycle (`vendor_orders.status`)
 
@@ -61,15 +61,17 @@ stateDiagram-v2
     EXPIRED --> PAID : Late webhook & stock re-acquired
     EXPIRED --> CANCELLED : Late webhook stock conflict (refunded)
     PAID --> PROCESSING : Vendor acknowledges & packs
-    PAID --> CANCELLED : Cancelled before shipment (triggers refund)
+    PAID --> CANCELLATION_PENDING : Customer cancels before shipment (refund queued)
     PROCESSING --> SHIPPED : Vendor adds carrier + tracking
-    PROCESSING --> CANCELLED : Cancelled before shipment (triggers refund)
+    PROCESSING --> CANCELLATION_PENDING : Customer cancels before shipment (refund queued)
+    CANCELLATION_PENDING --> CANCELLED : Provider refund SUCCEEDED
     SHIPPED --> DELIVERED : Marked delivered
     SHIPPED --> REFUND_REQUESTED : Customer requests post-shipment refund
     DELIVERED --> REFUND_REQUESTED : Customer requests post-delivery refund
     REFUND_REQUESTED --> SHIPPED : Admin rejects refund (if delivered_at IS NULL)
     REFUND_REQUESTED --> DELIVERED : Admin rejects refund (if delivered_at IS NOT NULL)
-    REFUND_REQUESTED --> REFUNDED : Admin approves & refund execution succeeds
+    REFUND_REQUESTED --> REFUND_PENDING : Admin approves refund (provider refund queued)
+    REFUND_PENDING --> REFUNDED : Provider refund SUCCEEDED
 ```
 
 ### 1.5 Payment Lifecycle (`payments.status` — Stripe PaymentIntent Mapping)
@@ -165,9 +167,9 @@ stateDiagram-v2
 
 ---
 
-## 2. Concurrent Inventory Reservation & Outbox Checkout Workflow
+## 2. Concurrent Checkout, Durable Webhook Inbox, Lease-Based Outbox & Locking
 
-**Transactions must remain short and never hold PostgreSQL locks during Stripe API calls.** Furthermore, `orders` is always inserted **before** `stock_reservations` so `stock_reservations.order_id -> orders.id` is satisfied immediately without deferrable foreign keys.
+**Transactions must remain short and never hold PostgreSQL locks during Stripe API calls.** Furthermore, `orders` is always inserted **before** `stock_reservations` so `stock_reservations.order_id -> orders.id` is satisfied immediately.
 
 ```mermaid
 sequenceDiagram
@@ -175,80 +177,95 @@ sequenceDiagram
     participant C as Customer UI
     participant API as Checkout Service
     participant DB as PostgreSQL
-    participant OB as Outbox Worker
+    participant OB as Outbox Worker (Lease)
     participant PP as PaymentProvider (Stripe Test)
-    participant WH as Stripe Webhook Handler
+    participant WH as Webhook Inbox Endpoint
+    participant WI as Webhook Inbox Worker
 
     C->>API: POST /api/v1/checkout (Idempotency-Key header, address_id)
-    API->>API: Validate cart, active stores/variants, compute INR paise + demo tax + shipping
+    API->>API: Validate cart, active stores/variants, compute BigInt paise + demo tax + shipping
     API->>DB: BEGIN TRANSACTION
-    Note over DB: Deterministic lock order prevents deadlocks
+    API->>DB: Acquire checkout_idempotency_keys (customer_id, key, fingerprint)
     API->>DB: SELECT * FROM inventory WHERE variant_id = ANY($1) ORDER BY variant_id ASC FOR UPDATE
     alt Insufficient available stock (on_hand - reserved < qty)
-        DB-->>API: ROLLBACK & return 409 Conflict
+        DB-->>API: ROLLBACK (record FAILED idempotency) & return 409 Conflict
     else Stock available
-        API->>DB: INSERT INTO orders (status='PENDING_PAYMENT', ...)
-        API->>DB: INSERT INTO vendor_orders (...)
-        API->>DB: INSERT INTO order_items + order_item_tax_components (...)
-        API->>DB: UPDATE inventory SET reserved = reserved + qty
-        API->>DB: INSERT INTO stock_reservations (order_id, variant_id, status='ACTIVE', expires_at=NOW()+15m)
-        API->>DB: INSERT INTO payments (order_id, status='INITIALIZING')
-        API->>DB: INSERT INTO outbox_events (type='CREATE_PAYMENT_INTENT', idempotency_key='pi_create:'||payment_id)
-        API->>DB: COMMIT TRANSACTION
+        API->>DB: INSERT INTO orders, vendor_orders, order_items, order_item_tax_components
+        API->>DB: UPDATE inventory SET reserved = reserved + qty & INSERT INTO stock_reservations
+        API->>DB: INSERT INTO payments (status='INITIALIZING') & outbox_events ('CREATE_PAYMENT_INTENT')
+        API->>DB: UPDATE checkout_idempotency_keys (status='COMPLETED', 202) & COMMIT
     end
+    API-->>C: 202 Accepted { order_id, payment_id, status: 'INITIALIZING', expires_at }
 
-    Note over API,PP: Outside DB transaction!
-    API->>OB: Trigger immediate outbox dispatch (best-effort fast path)
-    OB->>DB: Claim outbox_event (FOR UPDATE SKIP LOCKED)
-    OB->>PP: createPaymentIntent(amount_minor, 'inr', idempotencyKey)
-    PP-->>OB: PaymentIntent (id, client_secret, status)
-    OB->>DB: UPDATE payments SET provider_intent_id, status='REQUIRES_PAYMENT_METHOD' & mark outbox SUCCEEDED
-    API-->>C: 201 Created { order_id, payment_id, status, client_secret|null, expires_at } (poll /payment-session if null)
+    Note over OB,PP: Outside DB transaction!
+    OB->>DB: Claim outbox_event (SKIP LOCKED, locked_by, lease_expires_at=NOW()+60s) & COMMIT
+    OB->>PP: createPaymentIntent(amount_minor, 'inr', idempotencyKey, metadata={payment_id, order_id})
+    PP-->>OB: PaymentIntent (id, status)
+    OB->>DB: UPDATE payments SET provider_intent_id, status='REQUIRES_PAYMENT_METHOD' & outbox SUCCEEDED (fenced by locked_by)
 
-    Note over PP,WH: Asynchronously via Stripe Webhook...
+    C->>API: GET /api/v1/orders/:orderId/payment-session (customer_id = req.user.id)
+    API->>PP: retrievePaymentIntent(provider_intent_id) -> client_secret (never stored in DB)
+    API-->>C: 200 OK { payment_status, client_secret, expires_at }
+
+    Note over PP,WH: Durable Webhook Inbox (Decoupled from Domain Tx)
     PP->>WH: POST /api/v1/webhooks/stripe (raw body + Stripe-Signature)
-    WH->>WH: Verify signature + livemode===false (test mode)
-    WH->>DB: BEGIN TRANSACTION
-    WH->>DB: INSERT INTO webhook_events (stripe_event_id) ON CONFLICT DO NOTHING
-    alt Already processed
-        DB-->>WH: COMMIT & return 200 OK (idempotent no-op)
-    else New event (payment_intent.succeeded)
-        WH->>DB: Lock payments, orders, inventory (ORDER BY variant_id ASC FOR UPDATE)
-        WH->>DB: Check reservation/stock & monotonic state guard
-        WH->>DB: UPDATE inventory SET on_hand = on_hand - qty, reserved = reserved - qty
-        WH->>DB: INSERT inventory_movements (reason='SALE', delta=-qty)
-        WH->>DB: UPDATE stock_reservations SET status='COMMITTED'
-        WH->>DB: UPDATE payments, orders, vendor_orders SET status='PAID'
-        WH->>DB: INSERT vendor_ledger_entries (simulated credit) & clear cart_items
-        WH->>DB: COMMIT TRANSACTION
-        WH-->>PP: 200 OK
-    end
+    WH->>WH: Verify signature + livemode===false
+    WH->>DB: INSERT INTO webhook_events (stripe_event_id, status='RECEIVED') ON CONFLICT DO NOTHING & COMMIT
+    WH-->>PP: 200 OK
+
+    WI->>DB: Claim webhook_events (SKIP LOCKED, locked_by, lease_expires_at) & COMMIT
+    WI->>DB: BEGIN -> Lock orders -> payments -> vendor_orders -> order_items -> inventory -> stock_reservations
+    WI->>DB: Deduct on_hand & reserved, insert SALE movement, COMMITTED reservation, PAID statuses, ledger credit, clear cart
+    WI->>DB: UPDATE webhook_events SET processing_status='PROCESSED', processed_at=NOW() (fenced) & COMMIT
 ```
 
-### Global Lock-Order Protocol & Deadlock Prevention
+### 2.1 Checkout Payment Initialization Contract (`202 Accepted` vs `201`)
+- **Default Asynchronous Contract (`202 Accepted`):** `POST /api/v1/checkout` commits the reservation + `INITIALIZING` payment + `CREATE_PAYMENT_INTENT` outbox event and returns `202 Accepted` (`{ order_id, payment_id, status: 'INITIALIZING', expires_at }`). *(Note: `201 Created` with `client_secret` may be returned only if an optional bounded fast-path wait succeeds and actually obtains `client_secret` from `PaymentProvider`.)*
+- **Authorized Session Retrieval:** The browser polls `GET /api/v1/orders/:orderId/payment-session` (strictly requiring `CUSTOMER` role and `orders.customer_id === req.user.id`). Once `provider_intent_id` is persisted, the backend retrieves `client_secret` via `PaymentProvider.retrievePaymentIntent(provider_intent_id)`—**never** persisting raw `client_secret` in PostgreSQL and **never** logging `client_secret`, API keys, or webhook secrets.
 
-To prevent deadlock cycles (such as an expiry worker locking `stock_reservations` before `inventory` while a webhook locks `inventory` before `stock_reservations`), **every transaction path** (checkout, payment webhook, reservation expiry, stock adjustment, cancellation, and refund processing) **must acquire row locks in this exact global hierarchy**:
+### 2.2 Durable Webhook Inbox (`webhook_events`) & Event Ordering
+- **10-Step Durable Process:** (1) Receive raw body before `express.json()`, (2) verify `Stripe-Signature`, (3) verify `livemode === false`, (4) `INSERT INTO webhook_events ... ON CONFLICT (stripe_event_id) DO NOTHING`, (5) `COMMIT`, (6) return `200 OK`, (7) async worker claims lease (`locked_by`, `lease_expires_at = NOW() + 60s`), (8) lock domain records in global lock order, (9) apply idempotent business changes, (10) mark `PROCESSED` (fenced by `locked_by`) in the same domain tx and `COMMIT`.
+- **States:** `RECEIVED` $\rightarrow$ `PROCESSING` $\rightarrow$ `PROCESSED` | `RETRY_PENDING` (exponential backoff + jitter, `max_attempts = 8`) $\rightarrow$ `FAILED_PERMANENTLY` (opens `payment_reconciliation_records` `WEBHOOK_DEAD_LETTER`; Admin can inspect/replay via `/api/v1/admin/webhook-events/:id/replay`). Sensitive `payload_json` is restricted to Admin Ops and scrubbed after 30–90 days for `PROCESSED` rows while retaining `stripe_event_id` for deduplication.
+- **Event Ordering (Why `event.created` Is Unsafe):** Stripe does not guarantee delivery order, and multiple events for one `PaymentIntent` share the same 1-second `event.created` timestamp. Ordering is enforced by: (1) `UNIQUE (stripe_event_id)` deduplication, (2) correlating by object identity (`pi_...` / `re_...`) under `FOR UPDATE` row locks, (3) monotonic state guards (`SUCCEEDED` never regresses), and (4) calling `PaymentProvider.retrievePaymentIntent()` on ambiguous state.
+- **Refund Webhooks:** Handle `charge.refunded` (checking `charge.amount_refunded`, since `charge.refunded === true` only on full refunds) plus `refund.created`, `refund.updated` (`status === 'succeeded'`), and `refund.failed` matched by `provider_refund_id`.
+
+### 2.3 Lease-Based Outbox Worker & Stripe 24-Hour Idempotency Retention
+- **Crash Boundaries & Scenarios:**
+  - **Scenario A (Crash before Stripe):** Lease (`locked_by`, `lease_expires_at = NOW() + 60s`) expires; another worker reclaims via `FOR UPDATE SKIP LOCKED` and dispatches.
+  - **Scenario B (Crash after Stripe `PaymentIntent` created, before DB update):** Within Stripe's **24-hour** `Idempotency-Key` retention window, retry with `pi_create:{payment_id}` and identical parameters returns the original `PaymentIntent`. **Beyond 24 hours (or past 15m TTL):** Do **not** blindly create a new `PaymentIntent`; for `CREATE_PAYMENT_INTENT`, abort if order is `EXPIRED`/`CANCELLED`, or query Stripe via `payment_intents/search` (`metadata['payment_id']`)—if uncertain, open `payment_reconciliation_records` instead of creating a duplicate.
+  - **Scenario C (Permanent `400`/`402` Stripe error):** Immediately mark `outbox_events.status = 'FAILED_PERMANENTLY'` (no infinite retry); cancel `INITIALIZING` payment/order or mark `refunds.status = 'FAILED'` + open `payment_reconciliation_records`.
+  - **Scenario D (Transient `5xx`/timeout on `CREATE_REFUND`):** Transition `outbox_events` to `RETRY_PENDING` with exponential backoff + jitter (`max_attempts = 5`–`8`), reusing `idempotency_key`. On exhaustion, mark `FAILED_PERMANENTLY` + `refunds.status = 'FAILED'` + open `payment_reconciliation_records`.
+  - **Scenario E (Manual Reconciliation):** `FAILED_PERMANENTLY` events never sit silently in `PROCESSING`; Admin inspects/reconciles via `payment_reconciliation_records` and transitions outbox to `RECONCILED`.
+
+### 2.4 Global Transaction Locking Protocol & Deadlock Prevention
+
+To prevent deadlock cycles, **every transaction mutating an existing order aggregate** must acquire row locks in this exact global hierarchy (ordering multi-row locks by primary key `ASC`):
 
 ```mermaid
 flowchart LR
-    L1["1. orders (order_id)"] --> L2["2. payments (payment_id)"]
+    L1["1. orders (id)"] --> L2["2. payments (id)"]
     L2 --> L3["3. vendor_orders (id ASC)"]
-    L3 --> L4["4. inventory (variant_id ASC)"]
-    L4 --> L5["5. stock_reservations (variant_id ASC)"]
+    L3 --> L4["4. order_items (id ASC)"]
+    L4 --> L5["5. inventory (variant_id ASC)"]
+    L5 --> L6["6. stock_reservations (variant_id ASC)"]
+    L6 --> L7["7. refund_requests / refunds / return_requests (id ASC)"]
 ```
 
-- **Expiry Worker Two-Step Pattern:** The 60-second expiry worker first selects candidate expired IDs **without locking** (`SELECT id, order_id, variant_id FROM stock_reservations WHERE status = 'ACTIVE' AND expires_at < NOW() ORDER BY expires_at ASC LIMIT 50`). It then starts a transaction and locks in the global order: `orders` (`FOR UPDATE SKIP LOCKED` on batch) $\rightarrow$ `inventory` (`ORDER BY variant_id ASC FOR UPDATE`) $\rightarrow$ `stock_reservations` (`ORDER BY variant_id ASC FOR UPDATE`), re-verifying `status = 'ACTIVE' AND expires_at < NOW()` before releasing `reserved` and enqueuing `CANCEL_PAYMENT_INTENT`.
-- **Bounded Idempotent Retries (`40P01` / `40001`):** Only transactions that have cleanly rolled back and are idempotent may retry on PostgreSQL `40P01` (`deadlock_detected`) or `40001` (`serialization_failure`), capped at **3 attempts** with jittered exponential backoff (`25ms`, `75ms`, `175ms`).
-
-### Outbox Recovery, Expiration & Edge Cases
-1. **Lost Stripe Response / Worker Crash:** If `PaymentProvider.createPaymentIntent()` succeeds on Stripe's side but the network drops or the worker crashes before saving `provider_intent_id`, the outbox retry uses the **exact same `idempotency_key` (`pi_create:{payment_id}`)**. Stripe returns the original `PaymentIntent` instead of creating a duplicate.
-2. **Cart Clearing Timing:** `cart_items` for the customer are cleared **only when `payment_intent.succeeded` commits** (not at checkout initiation), so an abandoned or expired checkout preserves the customer's cart.
-3. **Reservation Policy (`OD-05`):** Provisional TTL is **15 minutes** (no automatic extension). The expiry worker runs every **60 seconds**, is safe under duplicate worker execution via `FOR UPDATE SKIP LOCKED` on candidate orders, and cancels any open `PaymentIntent` via outbox.
-4. **Late Webhook After Expiration:** If `payment_intent.succeeded` arrives after `EXPIRED`:
-   - Lock in global order (`orders` $\rightarrow$ `payments` $\rightarrow$ `inventory ORDER BY variant_id ASC` $\rightarrow$ `stock_reservations`).
-   - If `available >= qty` still holds, re-acquire and commit stock (`EXPIRED` $\rightarrow$ `PAID`).
-   - If stock is insufficient, **never** allow negative inventory and **never** mark `vendor_orders` ready for fulfillment: insert a `payment_reconciliation_records` row (`STOCK_CONFLICT_AFTER_EXPIRY`), transition order to `RECONCILIATION_REQUIRED`, and initiate a controlled refund workflow.
-5. **Out-of-Order & Concurrent Webhooks:** `webhook_events.stripe_event_id` (`UNIQUE`) prevents duplicate processing; row-level `FOR UPDATE` on `payments`/`orders` + monotonic state checks ensure an older `payment_intent.payment_failed` never overwrites an already `SUCCEEDED` payment. Where state is ambiguous, retrieve the authoritative `PaymentIntent` via `PaymentProvider.retrievePaymentIntent()`. Failed webhook DB transactions record `retry_count` and `last_error` in `webhook_events` without losing processing history.
+- **New-Order Checkout Exception:** A new checkout has no existing `orders` row to lock. It acquires `checkout_idempotency_keys (customer_id, idempotency_key)`, locks `inventory (variant_id ASC FOR UPDATE)`, inserts `orders` $\rightarrow$ `vendor_orders` $\rightarrow$ `order_items` $\rightarrow$ `stock_reservations` $\rightarrow$ `payments` $\rightarrow$ `outbox_events`, and commits.
+- **Authoritative Lock Order by Transaction Type:**
+  1. **Checkout Creation (New Order):** `checkout_idempotency_keys` $\rightarrow$ `inventory (variant_id ASC FOR UPDATE)` $\rightarrow$ inserts.
+  2. **Payment Success (`payment_intent.succeeded`):** `orders` $\rightarrow$ `payments` $\rightarrow$ `vendor_orders (id ASC)` $\rightarrow$ `order_items (id ASC)` $\rightarrow$ `inventory (variant_id ASC)` $\rightarrow$ `stock_reservations (variant_id ASC)`.
+  3. **Payment Failure (`payment_intent.payment_failed`):** `orders` $\rightarrow$ `payments` $\rightarrow$ `payment_attempts`.
+  4. **Reservation Expiration (60s Sweeper):** Candidate `SELECT` without locks $\rightarrow$ `orders (SKIP LOCKED)` $\rightarrow$ `payments` $\rightarrow$ `vendor_orders (id ASC)` $\rightarrow$ `inventory (variant_id ASC)` $\rightarrow$ `stock_reservations (variant_id ASC)`.
+  5. **Late-Payment Reconciliation:** `orders` $\rightarrow$ `payments` $\rightarrow$ `vendor_orders (id ASC)` $\rightarrow$ `inventory (variant_id ASC)` $\rightarrow$ `stock_reservations (variant_id ASC)`.
+  6. **Pre-Shipment Cancellation:** `orders` $\rightarrow$ `payments` $\rightarrow$ `vendor_orders (id)` $\rightarrow$ `order_items (id ASC)` $\rightarrow$ `inventory (variant_id ASC)` $\rightarrow$ `refunds`.
+  7. **Vendor Inventory Adjustment:** `inventory (variant_id)` `FOR UPDATE` (never touches order locks).
+  8. **Vendor Fulfillment (`PROCESSING`/`SHIPPED`/`DELIVERED`):** `orders` $\rightarrow$ `vendor_orders (id)`.
+  9. **Admin Refund Approval:** `orders` $\rightarrow$ `payments` (cumulative cap check) $\rightarrow$ `vendor_orders (id)` $\rightarrow$ `refund_requests (id)` $\rightarrow$ `refunds`.
+  10. **Refund Completion (`charge.refunded`/`refund.updated`):** `orders` $\rightarrow$ `payments` $\rightarrow$ `vendor_orders (id ASC)` $\rightarrow$ `refunds (id)`.
+  11. **Return Inspection / Restock:** `orders` $\rightarrow$ `vendor_orders (id)` $\rightarrow$ `order_items (id ASC)` $\rightarrow$ `inventory (variant_id ASC)` $\rightarrow$ `return_requests (id)` $\rightarrow$ `return_request_items (id ASC)`.
+- **Outbox & Inbox Claiming:** Uses `FOR UPDATE SKIP LOCKED` on `outbox_events` / `webhook_events` **in a short separate claim transaction**—never combined with domain locks.
+- **Bounded Idempotent Retries (`40P01` / `40001`):** Only cleanly rolled-back idempotent transactions retry on `40P01`/`40001`, capped at **3 attempts** (`25ms`, `75ms`, `175ms` jittered backoff).
 
 ---
 
@@ -266,26 +283,39 @@ flowchart LR
 
 ### 3.3 Configurable Demo Tax Calculation Boundary (`OD-08`)
 - **Portfolio Scope:** `tax_profiles` defines configurable **demonstration** GST-style classifications (e.g., `GST_DEMO_0`, `GST_DEMO_5`, `GST_DEMO_12`, `GST_DEMO_18`—explicitly labelled as demonstration data, **not** legally verified HSN/SAC rates).
+- **Taxable Base & Shipping Tax Treatment:** Product-line taxable base is `taxable_amount_minor = BigInt(unit_price_minor) * BigInt(quantity)`. **In this demonstration model, per-vendor shipping (`shipping_minor`) is excluded from demo tax (0 demo tax on shipping)** so `vendor_orders.tax_minor = SUM(order_items.tax_amount_minor)`.
 - **Intra-State vs. Inter-State Split:**
   - Compare `stores.state_code` (seller origin, 2-letter uppercase Indian state/UT code) with `shipping_address_snapshot.state_code` (delivery destination):
-    - **Same `state_code`:** Split total demo rate equally into `CGST` (50%) + `SGST` (50%) in `order_item_tax_components`.
-    - **Different `state_code`:** Apply full demo rate as `IGST` (100%) in `order_item_tax_components`.
-- **Deterministic Integer Rounding (Zero Floating-Point Math):**
-  - Item tax: `tax_amount_minor = Math.floor((taxable_amount_minor * rate_bps + 5000) / 10000)` (half-up integer paise).
-  - Intra-state split: `cgst_minor = Math.floor(tax_amount_minor / 2)` and `sgst_minor = tax_amount_minor - cgst_minor` so `cgst_minor + sgst_minor === tax_amount_minor` always holds in integer paise.
+    - **Same `state_code`:** Split total demo rate into `CGST` + `SGST` in `order_item_tax_components` (`CGST + SGST === total_demo_tax`).
+    - **Different `state_code`:** Apply full demo rate as `IGST` in `order_item_tax_components` (`IGST === total_demo_tax`).
+- **Deterministic Integer Rounding (`BigInt`, Zero Floating-Point Math):**
+  - Item tax: `tax_amount_minor = (taxable_amount_minor * BigInt(rate_bps) + 5000n) / 10000n` (half-up integer paise).
+  - Intra-state split (when `tax_amount_minor` is odd, `SGST` absorbs the 1-paise remainder): `cgst_minor = tax_amount_minor / 2n` and `sgst_minor = tax_amount_minor - cgst_minor`, guaranteeing `cgst_minor + sgst_minor === tax_amount_minor`.
+- **Partial Refund Tax Allocation:** When refunding `q_refund` units of an `order_item` (where `q_refund <= quantity - already_refunded_qty`), server computes `refund_subtotal = unit_price_minor * q_refund`. If `q_refund` exhausts the remaining item quantity, `allocated_tax = order_item.tax_amount_minor - already_refunded_tax_minor` (exact remainder); otherwise `allocated_tax = (order_item.tax_amount_minor * BigInt(q_refund) + BigInt(order_item.quantity) / 2n) / BigInt(order_item.quantity)` capped at remaining refundable tax.
 - **Immutable Snapshots:** `order_items` stores `taxable_amount_minor`, `tax_classification_code`, `tax_rate_bps`, and `tax_amount_minor`; `order_item_tax_components` stores each component row. Editing `tax_profiles` later never alters historical orders.
 - **Explicitly Excluded:** Statutory GST compliance, GSTIN validation, GSTR-1/3B filing, e-invoicing (IRN/QR), and Input Tax Credit (ITC) accounting.
 
 ---
 
-## 4. Cancellation, Return, Refund & Vendor Ledger Rules
+## 4. Cancellation, Item-Level Returns, Refunds & Vendor Payable Subledger
 
 1. **Pre-Shipment Cancellation:** Customer may cancel a `vendor_order` only while `PAID` or `PROCESSING`.
-   - Atomically cancels `vendor_order`, restores `on_hand += qty` once with `inventory_movements` (`CANCELLATION`), records a `CANCELLATION_REVERSAL` in `vendor_ledger_entries`, recalculates parent `orders.status` (`PARTIALLY_REFUNDED` or `REFUNDED`), and enqueues `refunds` (`idempotency_key = refund:cancel:{vendor_order_id}`) for `vendor_order.total_minor` (subtotal + tax + shipping).
-2. **Post-Shipment Return & Refund Request:** When `SHIPPED` or `DELIVERED`, customer submits a `refund_requests` record (`PENDING`) and, for physical goods, a `return_requests` record (`REQUESTED` $\rightarrow$ `AUTHORIZED` $\rightarrow$ `RECEIVED` $\rightarrow$ `INSPECTED_RESTOCKABLE` | `INSPECTED_NON_RESTOCKABLE`).
-   - Inventory is restored **only** when inspection marks `INSPECTED_RESTOCKABLE` (`RETURN` movement, idempotent per `return_request_id`).
-   - Admin approves `refund_requests` (for physical returns, requires `return_requests.status` in `('RECEIVED', 'INSPECTED_RESTOCKABLE', 'INSPECTED_NON_RESTOCKABLE')` unless admin records a lost-in-transit override) $\rightarrow$ locks `payments` row, verifies cumulative `SUM(refunds.amount_minor WHERE status IN ('PENDING','PROCESSING','SUCCEEDED')) + new_amount <= payment.amount_minor`, inserts `refunds` + `outbox_events` (`CREATE_REFUND`, `idempotency_key = refund:req:{refund_request_id}`), and executes `PaymentProvider.createRefund()` **outside** the DB transaction.
+   - Atomically transitions `vendor_order` to `CANCELLATION_PENDING`, restores `on_hand += qty` once with `inventory_movements` (`CANCELLATION`), inserts `refunds` (`PENDING`, `idempotency_key = refund:cancel:{vendor_order_id}`) + `outbox_events` (`CREATE_REFUND`) for `vendor_order.total_minor` (subtotal + tax + shipping).
+   - **Confirmed Refund Only:** Only when `charge.refunded` / `refund.updated (succeeded)` commits does `vendor_order` transition `CANCELLATION_PENDING` $\rightarrow$ `CANCELLED`, `vendor_ledger_entries` record `CANCELLATION_REVERSAL` + `COMMISSION_REVERSAL`, and parent `orders.status` transition to `PARTIALLY_REFUNDED` or `REFUNDED`.
+2. **Post-Shipment Item-Level Return & Refund Request:** When `SHIPPED` or `DELIVERED`, customer submits a `refund_requests` record (`PENDING`) with item-level `refund_request_items` (`order_item_id`, `quantity`, `reason_code`), and—for physical goods—a `return_requests` record with `return_request_items` (`REQUESTED` $\rightarrow$ `AUTHORIZED` $\rightarrow$ `RECEIVED` $\rightarrow$ `RESTOCKABLE` | `NON_RESTOCKABLE`).
+   - **Server-Authoritative Refund Math:** Clients never submit arbitrary refund amounts; the server computes `unit_refund_subtotal_minor`, `allocated_tax_minor`, optional `refund_shipping_minor` (only if all remaining unrefunded items of that suborder are refunded or vendor/admin authorizes), and `calculated_total_minor` from `order_items` snapshots.
+   - **Physical Return Separation:** Inventory is restored **only** when `return_request_items` inspection marks `RESTOCKABLE` (`RETURN` movement for `approved_quantity`, idempotent per `(return_request_id, order_item_id)`). `NON_RESTOCKABLE` items never increment `on_hand`.
+   - **Admin Approval & Cumulative Cap:** Admin approves `refund_requests` (requiring physical `return_requests.status` in `('RECEIVED', 'INSPECTED_RESTOCKABLE', 'INSPECTED_NON_RESTOCKABLE', 'PARTIALLY_INSPECTED')` unless admin records a lost-in-transit override) $\rightarrow$ locks `orders` $\rightarrow$ `payments` (`FOR UPDATE`), verifies `SUM(refunds.amount_minor WHERE status IN ('PENDING','PROCESSING','SUCCEEDED')) + new_amount <= payments.amount_minor`, transitions `vendor_order` to `REFUND_PENDING`, inserts `refunds` + `outbox_events` (`CREATE_REFUND`, `idempotency_key = refund:req:{refund_request_id}`), and executes `PaymentProvider.createRefund()` **outside** the DB transaction.
    - Admin rejects $\rightarrow$ `refund_requests.status = 'REJECTED'` (with `review_notes`) and `vendor_order` returns to `'DELIVERED'` (if `delivered_at IS NOT NULL`) or `'SHIPPED'` (if `delivered_at IS NULL`).
-3. **Vendor Payable Ledger (Portfolio Model):**
-   - `vendor_ledger_entries` records immutable, idempotent `CREDIT` / `DEBIT` entries across `ORDER_SALE`, `PLATFORM_COMMISSION` (configurable bps rate applied to `vendor_orders.subtotal_minor`), `SHIPPING_ALLOCATION` (`vendor_orders.shipping_minor`), `REFUND_REVERSAL`, `CANCELLATION_REVERSAL`, `ADMIN_ADJUSTMENT`, and `SIMULATED_SETTLEMENT`.
-   - Every UI/API view explicitly labels net payable vs. simulated settlement—no real bank transfers occur.
+3. **Auditable Vendor Payable Subledger (Portfolio Model — Not a Double-Entry General Ledger):**
+   - `vendor_ledger_entries` is an **append-only, auditable vendor payable subledger** (`REVOKE UPDATE, DELETE`) tracking what the platform owes each vendor (`idempotency_key UNIQUE` prevents duplicate source events). Every UI/API view prominently distinguishes **Net Vendor Payable — Demonstration Ledger** from real bank transfers.
+   - **Mathematical Formula:**
+     `Net Vendor Payable = SUM(CREDIT) - SUM(DEBIT)`
+     - **On `PAID`:**
+       - `CREDIT` `ORDER_SALE` = `vendor_orders.subtotal_minor + vendor_orders.tax_minor` *(in this demo model, collected item demo tax is passed into gross vendor sale proceeds; statutory tax remittance is out of scope)*.
+       - `CREDIT` `SHIPPING_ALLOCATION` = `vendor_orders.shipping_minor`.
+       - `DEBIT` `PLATFORM_COMMISSION` = `(vendor_orders.subtotal_minor * BigInt(commission_bps) + 5000n) / 10000n` *(configurable rate on product subtotal only, never hardcoded as a statutory/commercial rate)*.
+     - **On Confirmed Cancellation / Refund (`refunds.status = 'SUCCEEDED'`):**
+       - `DEBIT` `CANCELLATION_REVERSAL` or `REFUND_REVERSAL` = refunded gross amount (`refunds.amount_minor`).
+       - `CREDIT` `COMMISSION_REVERSAL` = proportional commission reversed on refunded `subtotal_minor`, so a 100% refunded suborder nets to **exactly `0`** (`SUM(CREDIT) - SUM(DEBIT) = 0`).
+     - **Simulated Settlement (7-Step Flow):** (1) Verify `vendor_settlements.status = 'ELIGIBLE'` (suborder `DELIVERED`, no open refund), (2) compute outstanding payable, (3) lock `vendor_settlements` & `vendor_orders`, (4) reject if already `SETTLED_SIMULATED` or `REVERSED`, (5) update `vendor_settlements` (`SETTLED_SIMULATED`, `settled_by`, `settled_at`), (6) insert `DEBIT` `SIMULATED_SETTLEMENT` into `vendor_ledger_entries`, (7) derived vendor balance decreases to reflect simulated settlement.
