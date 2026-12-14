@@ -12,7 +12,7 @@ Each phase is a self-contained engineering milestone with explicit prerequisites
 
 | Phase | Title | Core Focus |
 |---|---|---|
-| **Phase 0 / 0.1** | Project Discovery & Refined Blueprint | 13 planning documents, Stripe India research, locked decisions (`OD-01`–`OD-08`) *(Current)* |
+| **Phase 0 / 0.1 / 0.2** | Project Discovery, Refinement & Integrity Audit | 15 planning documents (`DOC-00`–`DOC-14`), Stripe India & AWS S3/OAC verification, locked decisions (`OD-01`–`OD-08`), Phase 0.2 readiness audit *(Current)* |
 | **Phase 1** | Foundation, Monorepo, Docker, CI & DB Schema | Windows 10/PS setup, TS strict, Docker Compose (PG + Redis), `pg` + `node-pg-migrate`, GitHub Actions `ci.yml`, health checks |
 | **Phase 2** | Auth, RBAC, Users, Vendor Onboarding & AWS Prep | Registration, JWT + rotating DB refresh tokens, `user_roles`, vendor apps + audit logs, **AWS staging/IAM/SG prep (no paid provisioning)** |
 | **Phase 3** | S3 + CloudFront OAC, Catalog, Tax Profiles & Inventory | S3 presigned PUT + magic-byte verify, CloudFront OAC delivery, demo `tax_profiles`, composite FKs, `inventory_movements` |
@@ -26,7 +26,7 @@ Each phase is a self-contained engineering milestone with explicit prerequisites
 ## Detailed Phase Breakdown
 
 ### Phase 1: Foundation, Monorepo, Docker, CI & Core DB Schema
-- **Prerequisites:** Phase 0.1 refined blueprint approved (`OD-01`–`OD-08` locked).
+- **Prerequisites:** Phase 0.1/0.2 refined blueprint approved (`OD-01`–`OD-08` locked, `DOC-14` integrity gate passed).
 - **Tasks:** Initialize `client/` (React 19 + Vite + TS) and `server/` (Express 5 + Node 22 LTS + TS strict), Windows 10 PowerShell cross-platform npm scripts, `pg` + `node-pg-migrate` (`OD-01`) with `withTransaction` helper and typed query mappers, ESLint/Prettier, Dockerfiles + `docker-compose.yml` (PostgreSQL 16, Redis 7.4), GitHub Actions `ci.yml` (lint, typecheck, tests), initial schema migrations (`DOC-05` including `user_roles`, composite ownership FKs, INR `BIGINT` paise constraints, and append-only `inventory_movements`), `/health/live` & `/health/ready` (Redis optional/degraded), design system CSS tokens + `en-IN` INR formatter (`DOC-08`).
 - **Tests:** Healthcheck integration tests (including Redis-down degraded `/health/ready`), DB constraint tests (`on_hand >= 0`, `reserved <= on_hand`, composite ownership FKs).
 - **Acceptance Criteria:** `docker compose up` starts all services cleanly on Windows 10 Docker Desktop; migrations apply & rollback cleanly; `ci.yml` passes.

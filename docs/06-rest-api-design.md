@@ -81,8 +81,8 @@
 | `POST` | `/checkout` | Customer / Vendor | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required) |
 | `GET` | `/orders` | Customer / Vendor | List customer's own orders |
 | `GET` | `/orders/:orderId` | Customer / Vendor (Own) | Full order + vendor suborders + demo tax breakdown + payment status |
-| `GET` | `/orders/:orderId/payment-session` | Customer / Vendor (Own) | Poll/retrieve `client_secret` & `payments.status` from outbox initialization |
-| `POST` | `/orders/:orderId/retry-payment` | Customer / Vendor (Own) | Create replacement PaymentIntent if prior intent was canceled and reservation is active |
+| `GET` | `/orders/:orderId/payment-session` | Customer / Vendor (Own) | Poll/retrieve `client_secret` (via `PaymentProvider.retrievePaymentIntent()`) & `payments.status` from outbox initialization |
+| `POST` | `/orders/:orderId/retry-payment` | Customer / Vendor (Own) | Create replacement PaymentIntent only when `orders.status='PENDING_PAYMENT'`, reservation is active, and prior intent is `CANCELED` |
 | `POST` | `/orders/:orderId/vendor-orders/:voId/cancel` | Customer / Vendor (Own) | Cancel unshipped suborder & trigger refund |
 | `POST` | `/orders/:orderId/vendor-orders/:voId/refund-request` | Customer / Vendor (Own) | Request post-shipment/delivery refund (and `return_requests` if physical return) |
 
@@ -91,11 +91,11 @@
 |---|---|---|---|
 | `POST` | `/vendor/applications` | Customer | Submit vendor onboarding application |
 | `GET` | `/vendor/applications/me` | Authenticated | Check own application status |
-| `GET / PATCH` | `/vendor/store` | Vendor (Active) | View/update own store profile |
-| `POST` | `/vendor/uploads/presign` | Vendor (Active) | Get S3 presigned upload URL (MIME & size validated) |
+| `GET / PATCH` | `/vendor/store` | Vendor (Active) | View/update own store profile (verifies `logo_s3_key`/`banner_s3_key` via `HeadObject` + magic bytes) |
+| `POST` | `/vendor/uploads/presign` | Vendor (Active) | Get direct-to-S3 presigned PUT URL (requires `mimeType` & `fileSizeBytes <= 5 MB`; signed `ContentLength` + `ContentType`) |
 | `GET / POST` | `/vendor/products` | Vendor (Active) | List own products / create product |
 | `PATCH / DELETE` | `/vendor/products/:productId` | Vendor (Own) | Edit or archive own product |
-| `POST` | `/vendor/products/:productId/images` | Vendor (Own) | Verify uploaded S3 key & attach `product_images` row |
+| `POST` | `/vendor/products/:productId/images` | Vendor (Own) | Verify uploaded S3 key (`stores/{storeId}/`, `HeadObject` <= 5 MB, magic bytes; deletes S3 object on failure) & attach `product_images` |
 | `PATCH / DELETE` | `/vendor/products/:productId/images/:imageId` | Vendor (Own) | Reorder / set primary / delete product image |
 | `POST / PATCH` | `/vendor/products/:productId/variants/:variantId?` | Vendor (Own) | Manage variants, SKUs, INR paise prices & tax profile |
 | `GET` | `/vendor/inventory` | Vendor (Active) | List inventory levels & low-stock flags |
@@ -106,7 +106,9 @@
 | `PATCH` | `/vendor/orders/:voId/fulfillment` | Vendor (Own) | Transition `PAID -> PROCESSING -> SHIPPED -> DELIVERED` |
 | `GET` | `/vendor/analytics` | Vendor (Active) | Store revenue, order counts, top SKUs |
 | `GET` | `/vendor/ledger` | Vendor (Active) | View own `vendor_ledger_entries`, net payable, & simulated settlement history |
-| `POST` | `/vendor/returns/:returnId/inspect` | Vendor (Own) | Record physical return receipt & inspection (`RESTOCKABLE` / `NON_RESTOCKABLE`) |
+| `POST` | `/vendor/returns/:returnId/decision` | Vendor (Own) | Authorize (`AUTHORIZED`, issues RMA) or reject (`REJECTED`) a `REQUESTED` return |
+| `POST` | `/vendor/returns/:returnId/receive` | Vendor (Own) | Mark an `AUTHORIZED` return as physically `RECEIVED` |
+| `POST` | `/vendor/returns/:returnId/inspect` | Vendor (Own) | Record physical return inspection (`INSPECTED_RESTOCKABLE` / `INSPECTED_NON_RESTOCKABLE`) |
 
 ### 2.5 Admin Governance (`/api/v1/admin`) — *Admin Role + Audit Logged*
 | Method | Path | Auth | Purpose |

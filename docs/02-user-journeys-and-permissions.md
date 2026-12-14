@@ -80,6 +80,6 @@ All admin mutations write an immutable record to `audit_logs` (`actor_id`, `acti
 3. **Cross-Vendor Inventory Adjustment:** Vendor A posts stock adjustment for Vendor B's `variant_id` $\rightarrow$ `403 Forbidden`.
 4. **Customer Privilege Escalation:** Customer calls `POST /api/v1/admin/vendor-applications/:id/approve` or `POST /api/v1/vendor/products` $\rightarrow$ `403 Forbidden`.
 5. **Public Admin Role Registration:** Unauthenticated caller includes `role: "SUPER_ADMIN"` or `roles: ["ADMIN_OPS"]` in `POST /api/v1/auth/register` $\rightarrow$ rejected (`400 Bad Request`) or ignored; registration strictly assigns `CUSTOMER` only.
-5. **Unapproved/Suspended Vendor Access:** Vendor with `PENDING` or `SUSPENDED` store attempts to publish products or fulfill orders $\rightarrow$ `403 Forbidden`.
-6. **Customer Cross-Account Order Access:** Customer A requests `GET /api/v1/orders/:customerBOrderId` $\rightarrow$ `403 Forbidden`.
-7. **Unauthenticated Protected Access:** Guest calls any `/cart`, `/checkout`, `/orders`, `/vendor/*`, or `/admin/*` route $\rightarrow$ `401 Unauthorized`.
+6. **Unapproved/Suspended Vendor Access:** Vendor with `PENDING` or `SUSPENDED` store attempts to publish products or fulfill orders $\rightarrow$ `403 Forbidden`.
+7. **Customer Cross-Account Order Access:** Customer A requests `GET /api/v1/orders/:customerBOrderId` $\rightarrow$ `403 Forbidden`.
+8. **Unauthenticated Protected Access:** Guest calls any `/cart`, `/checkout`, `/orders`, `/vendor/*`, or `/admin/*` route $\rightarrow$ `401 Unauthorized`.

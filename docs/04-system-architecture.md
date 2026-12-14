@@ -91,7 +91,7 @@ flowchart TD
 | **payments** | `payments`, `payment_attempts`, `outbox_events`, `webhook_events`, `refund_requests`, `return_requests`, `refunds`, `payment_reconciliation_records`, `vendor_ledger_entries`, `vendor_settlements` | `PaymentProvider` (Stripe Test / Mock), orders, inventory |
 | **admin** | `audit_logs`, moderation, reconciliation, analytics queries | vendors, catalog, orders, payments |
 | **cache** | Redis connection, cache-aside helper, stampede lock | Redis |
-| **storage** | S3 presigned PUT/GET URL generation & MIME/size validation | AWS S3 SDK |
+| **storage** | S3 presigned PUT URL generation (direct-to-S3 with signed `ContentLength` & `ContentType`) + `HeadObject`/magic-byte verification | AWS S3 SDK |
 | **jobs** | Scheduled reservation expiry sweeper & outbox PaymentIntent dispatcher | inventory, orders, payments |
 
 ---

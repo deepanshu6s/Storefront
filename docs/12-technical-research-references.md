@@ -78,12 +78,14 @@ All research was conducted against official documentation during Phase 0. No fin
 - **References:**
   - Docker Node.js Best Practices & Multi-Stage Builds: `https://docs.docker.com/build/building/multi-stage/`
 
-### 1.6 AWS S3 Presigned URLs & Security
-- **Findings:**
+### 1.6 AWS S3 Presigned PUT URLs & CloudFront OAC
+- **Findings (Verified via AWS S3 & CloudFront Documentation):**
   - Presigned URLs inherit the signing IAM role's permissions; keep expirations short (5–15 minutes) and enforce `aws:SecureTransport = true` via bucket policy.
-  - Presigned POST supports `content-length-range` and `Content-Type` prefix conditions directly in S3 policy.
+  - For **Presigned PUT** (`PutObjectCommand`), S3 enforces an exact byte size only when `ContentLength` and `ContentType` are included in the SigV4 signed headers (rejecting mismatched uploads). S3 presigned URLs must target the S3 endpoint directly—never routed through CloudFront OAC, which re-signs origin requests with OAC credentials.
+  - Public catalog reads are served via **CloudFront OAC** (`s3:GetObject` granted exclusively to the CloudFront distribution ARN), eliminating expiring presigned GET URLs.
 - **References:**
   - AWS S3 Presigned URLs: `https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html`
+  - AWS CloudFront OAC: `https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-s3.html`
 
 ### 1.7 GitHub Actions OIDC with AWS
 - **Findings:**

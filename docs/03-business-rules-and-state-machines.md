@@ -41,12 +41,14 @@ stateDiagram-v2
     PENDING_PAYMENT --> CANCELLED : Initialization failed / customer cancels unpaid order
     EXPIRED --> PAID : Late webhook & stock still available (re-acquired)
     EXPIRED --> RECONCILIATION_REQUIRED : Late webhook & stock unavailable (auto/admin refund)
+    RECONCILIATION_REQUIRED --> REFUNDED : Reconciliation refund succeeds
     PAID --> PARTIALLY_REFUNDED : One or more vendor suborders refunded
     PAID --> REFUNDED : Full order refunded
     PARTIALLY_REFUNDED --> REFUNDED : Remaining suborders refunded
 ```
 
 - **Rule:** Browser redirect to `/checkout/result` **never** transitions an order to `PAID`. Only a signature-verified Stripe webhook (`payment_intent.succeeded`) or explicit server-side Stripe reconciliation transitions `PENDING_PAYMENT` $\rightarrow$ `PAID`.
+- **Parent Status Aggregation Rule:** Parent `orders.status` transitions to `REFUNDED` when every `vendor_orders` row is either `REFUNDED` or post-payment `CANCELLED` (with succeeded refund), and `PARTIALLY_REFUNDED` when at least one (but not all) is `REFUNDED` or post-payment `CANCELLED`.
 
 ### 1.4 Vendor Suborder Fulfillment Lifecycle (`vendor_orders.status`)
 
@@ -54,7 +56,10 @@ stateDiagram-v2
 stateDiagram-v2
     [*] --> AWAITING_PAYMENT : Created with parent order
     AWAITING_PAYMENT --> PAID : Parent order paid
-    AWAITING_PAYMENT --> CANCELLED : Parent expired / cancelled before payment
+    AWAITING_PAYMENT --> EXPIRED : Parent order expired (15m TTL)
+    AWAITING_PAYMENT --> CANCELLED : Parent order cancelled before payment
+    EXPIRED --> PAID : Late webhook & stock re-acquired
+    EXPIRED --> CANCELLED : Late webhook stock conflict (refunded)
     PAID --> PROCESSING : Vendor acknowledges & packs
     PAID --> CANCELLED : Cancelled before shipment (triggers refund)
     PROCESSING --> SHIPPED : Vendor adds carrier + tracking
@@ -62,7 +67,8 @@ stateDiagram-v2
     SHIPPED --> DELIVERED : Marked delivered
     SHIPPED --> REFUND_REQUESTED : Customer requests post-shipment refund
     DELIVERED --> REFUND_REQUESTED : Customer requests post-delivery refund
-    REFUND_REQUESTED --> DELIVERED : Admin rejects refund request (returns to prior fulfilled state)
+    REFUND_REQUESTED --> SHIPPED : Admin rejects refund (if delivered_at IS NULL)
+    REFUND_REQUESTED --> DELIVERED : Admin rejects refund (if delivered_at IS NOT NULL)
     REFUND_REQUESTED --> REFUNDED : Admin approves & refund execution succeeds
 ```
 
@@ -192,12 +198,12 @@ sequenceDiagram
     end
 
     Note over API,PP: Outside DB transaction!
-    API->>OB: Trigger immediate outbox dispatch (or 202 polling fallback)
+    API->>OB: Trigger immediate outbox dispatch (best-effort fast path)
     OB->>DB: Claim outbox_event (FOR UPDATE SKIP LOCKED)
     OB->>PP: createPaymentIntent(amount_minor, 'inr', idempotencyKey)
     PP-->>OB: PaymentIntent (id, client_secret, status)
     OB->>DB: UPDATE payments SET provider_intent_id, status='REQUIRES_PAYMENT_METHOD' & mark outbox SUCCEEDED
-    API-->>C: 201 Created { order_id, payment_id, client_secret, expires_at }
+    API-->>C: 201 Created { order_id, payment_id, status, client_secret|null, expires_at } (poll /payment-session if null)
 
     Note over PP,WH: Asynchronously via Stripe Webhook...
     PP->>WH: POST /api/v1/webhooks/stripe (raw body + Stripe-Signature)
@@ -261,9 +267,12 @@ flowchart LR
 ### 3.3 Configurable Demo Tax Calculation Boundary (`OD-08`)
 - **Portfolio Scope:** `tax_profiles` defines configurable **demonstration** GST-style classifications (e.g., `GST_DEMO_0`, `GST_DEMO_5`, `GST_DEMO_12`, `GST_DEMO_18`—explicitly labelled as demonstration data, **not** legally verified HSN/SAC rates).
 - **Intra-State vs. Inter-State Split:**
-  - Compare `stores.state` (seller origin) with `shipping_address_snapshot.state` (delivery destination):
-    - **Same state:** Split total demo rate equally into `CGST` (50%) + `SGST` (50%) in `order_item_tax_components`.
-    - **Different state:** Apply full demo rate as `IGST` (100%) in `order_item_tax_components`.
+  - Compare `stores.state_code` (seller origin, 2-letter uppercase Indian state/UT code) with `shipping_address_snapshot.state_code` (delivery destination):
+    - **Same `state_code`:** Split total demo rate equally into `CGST` (50%) + `SGST` (50%) in `order_item_tax_components`.
+    - **Different `state_code`:** Apply full demo rate as `IGST` (100%) in `order_item_tax_components`.
+- **Deterministic Integer Rounding (Zero Floating-Point Math):**
+  - Item tax: `tax_amount_minor = Math.floor((taxable_amount_minor * rate_bps + 5000) / 10000)` (half-up integer paise).
+  - Intra-state split: `cgst_minor = Math.floor(tax_amount_minor / 2)` and `sgst_minor = tax_amount_minor - cgst_minor` so `cgst_minor + sgst_minor === tax_amount_minor` always holds in integer paise.
 - **Immutable Snapshots:** `order_items` stores `taxable_amount_minor`, `tax_classification_code`, `tax_rate_bps`, and `tax_amount_minor`; `order_item_tax_components` stores each component row. Editing `tax_profiles` later never alters historical orders.
 - **Explicitly Excluded:** Statutory GST compliance, GSTIN validation, GSTR-1/3B filing, e-invoicing (IRN/QR), and Input Tax Credit (ITC) accounting.
 
@@ -275,8 +284,8 @@ flowchart LR
    - Atomically cancels `vendor_order`, restores `on_hand += qty` once with `inventory_movements` (`CANCELLATION`), records a `CANCELLATION_REVERSAL` in `vendor_ledger_entries`, recalculates parent `orders.status` (`PARTIALLY_REFUNDED` or `REFUNDED`), and enqueues `refunds` (`idempotency_key = refund:cancel:{vendor_order_id}`) for `vendor_order.total_minor` (subtotal + tax + shipping).
 2. **Post-Shipment Return & Refund Request:** When `SHIPPED` or `DELIVERED`, customer submits a `refund_requests` record (`PENDING`) and, for physical goods, a `return_requests` record (`REQUESTED` $\rightarrow$ `AUTHORIZED` $\rightarrow$ `RECEIVED` $\rightarrow$ `INSPECTED_RESTOCKABLE` | `INSPECTED_NON_RESTOCKABLE`).
    - Inventory is restored **only** when inspection marks `INSPECTED_RESTOCKABLE` (`RETURN` movement, idempotent per `return_request_id`).
-   - Admin approves `refund_requests` $\rightarrow$ locks `payments` row, verifies cumulative `SUM(refunds.amount_minor WHERE status IN ('PENDING','PROCESSING','SUCCEEDED')) + new_amount <= payment.amount_minor`, inserts `refunds` + `outbox_events` (`CREATE_REFUND`, `idempotency_key = refund:req:{refund_request_id}`), and executes `PaymentProvider.createRefund()` **outside** the DB transaction.
-   - Admin rejects $\rightarrow$ `refund_requests.status = 'REJECTED'` (with `review_notes`) and `vendor_order` returns to `DELIVERED` (or `SHIPPED`).
+   - Admin approves `refund_requests` (for physical returns, requires `return_requests.status` in `('RECEIVED', 'INSPECTED_RESTOCKABLE', 'INSPECTED_NON_RESTOCKABLE')` unless admin records a lost-in-transit override) $\rightarrow$ locks `payments` row, verifies cumulative `SUM(refunds.amount_minor WHERE status IN ('PENDING','PROCESSING','SUCCEEDED')) + new_amount <= payment.amount_minor`, inserts `refunds` + `outbox_events` (`CREATE_REFUND`, `idempotency_key = refund:req:{refund_request_id}`), and executes `PaymentProvider.createRefund()` **outside** the DB transaction.
+   - Admin rejects $\rightarrow$ `refund_requests.status = 'REJECTED'` (with `review_notes`) and `vendor_order` returns to `'DELIVERED'` (if `delivered_at IS NOT NULL`) or `'SHIPPED'` (if `delivered_at IS NULL`).
 3. **Vendor Payable Ledger (Portfolio Model):**
-   - `vendor_ledger_entries` records immutable, idempotent `CREDIT` / `DEBIT` entries across `ORDER_SALE`, `PLATFORM_COMMISSION`, `SHIPPING_ALLOCATION`, `REFUND_REVERSAL`, `CANCELLATION_REVERSAL`, `ADMIN_ADJUSTMENT`, and `SIMULATED_SETTLEMENT`.
+   - `vendor_ledger_entries` records immutable, idempotent `CREDIT` / `DEBIT` entries across `ORDER_SALE`, `PLATFORM_COMMISSION` (configurable bps rate applied to `vendor_orders.subtotal_minor`), `SHIPPING_ALLOCATION` (`vendor_orders.shipping_minor`), `REFUND_REVERSAL`, `CANCELLATION_REVERSAL`, `ADMIN_ADJUSTMENT`, and `SIMULATED_SETTLEMENT`.
    - Every UI/API view explicitly labels net payable vs. simulated settlement—no real bank transfers occur.
