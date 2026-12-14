@@ -1,8 +1,8 @@
 # Project Charter: Storefront — Inventory Platform
 
 **Document ID:** `DOC-00`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Refined Blueprint  
+**Phase:** Phase 0.2 — Technical Integrity & Development Readiness  
+**Status:** Refined & Verified Blueprint  
 **Repository:** `https://github.com/deepanshu6s/Storefront.git` (`master`)
 
 ---
@@ -38,10 +38,10 @@ No core technology in this table may be substituted without explicit stakeholder
 | Layer | Technology | Rationale / Notes |
 |---|---|---|
 | Frontend | **React.js** + **TypeScript** | Component modularity, strict API contract typing |
-| Backend Runtime | **Node.js** (Active LTS) | Unified TS/JS ecosystem, mature async I/O |
-| Backend Framework | **Express.js** | Explicit middleware pipeline, raw-body webhook support |
-| Primary Database | **PostgreSQL** (`node-postgres` `pg` + `node-pg-migrate`) | ACID transactions, `SELECT ... FOR UPDATE`, composite FKs, `CHECK` constraints, raw parameterized SQL |
-| Caching | **Redis** | Sub-millisecond cache-aside catalog reads, TTL & lock primitives |
+| Backend Runtime | **Node.js 24 LTS (`Krypton`)** | Maintenance LTS through April 2028; matches `node:24-slim` & local `v24.21.0` |
+| Backend Framework | **Express 5** | Explicit middleware pipeline, raw-body webhook support |
+| Primary Database | **PostgreSQL 18 (`18.7` RDS)** (`node-postgres` `pg` + `node-pg-migrate`) | ACID transactions, `SELECT ... FOR UPDATE`, composite FKs, `CHECK` constraints, raw parameterized SQL |
+| Caching | **Redis 7.4** (`7.4.x` Extended) | Sub-millisecond cache-aside catalog reads, TTL & lock primitives (Valkey on ElastiCache scale-up) |
 | Payments | **Stripe (Test Mode)** | `PaymentIntent` & `Refund` APIs behind `PaymentProvider` boundary; **no Stripe Connect / real payouts** |
 | Containerization | **Docker** | Reproducible dev, test, and production parity |
 | Cloud Infrastructure | **AWS (EC2, RDS, S3)** | Managed relational DB, durable object storage, controlled compute |
@@ -75,4 +75,4 @@ Microservices, Kubernetes, Kafka, GraphQL, Firebase, ORMs (Prisma/Drizzle/TypeOR
 
 ## 6. Phase 0 Exit Criteria
 
-Phase 0 concludes when all 13 planning documents in `docs/` are authored, cross-checked for internal consistency, validated against the Master Project Brief, committed, and pushed to `origin master`. **No application code, packages, migrations, or cloud resources are created in Phase 0.**
+Phase 0 concludes when all 15 planning documents in `docs/` (`DOC-00`–`DOC-14`) are authored, cross-checked for semantic consistency, validated against the Master Project Brief, committed, and pushed to `origin master`. **No application code, packages, migrations, or cloud resources are created in Phase 0.**

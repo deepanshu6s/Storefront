@@ -1,24 +1,27 @@
 # Technical Research & Official References: Storefront — Inventory Platform
 
 **Document ID:** `DOC-12`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Updated with Stripe India & GST Research (`2026-12-13`)
+**Phase:** Phase 0.2 — Technical Integrity & Compatibility Refresh  
+**Status:** Verified (`2026-12-14`)
 
 ---
 
-## 2. Supported Technology Version Matrix (Verified `2026-12-13`)
+## 2. Supported Technology Version Matrix (Verified `2026-12-14`)
 
 | Layer / Tool | Selected Version | Support Status & Notes | Official Reference |
 |---|---|---|---|
-| **Node.js** | **22 LTS (`Jod`)** | Maintenance LTS through April 2027; matches `node:22-slim` Docker base | `https://nodejs.org/en/about/previous-releases` |
-| **React** | **19.x** | Current stable major; compatible with Vite + TypeScript 5 | `https://react.dev/versions` |
+| **Node.js** | **24 LTS (`Krypton`)** | Maintenance LTS through **April 30, 2028**; matches `node:24-slim` and host `v24.21.0` (Node 26 `Lithium` is Active LTS through April 2029; Node 24 chosen for broader native/CJS/ESM ecosystem stability) | `https://nodejs.org/en/about/previous-releases` |
+| **React** | **19.x** | Current stable major; compatible with Vite + TypeScript 5 + TanStack Query v5 | `https://react.dev/versions` |
 | **TypeScript** | **5.x** | Active major line; `"strict": true`, `"noImplicitAny": true` | `https://www.typescriptlang.org/docs/` |
+| **Vite** | **6.x** | Active stable bundler for React 19 + TS | `https://vite.dev/` |
 | **Express** | **5.x** | Active stable release (requires Node 18+); native async error forwarding | `https://expressjs.com/en/guide/migrating-5.html` |
-| **PostgreSQL** | **16.x** (or **17.x**) | Supported (PG 16 EOL Nov 2028; PG 17 EOL Nov 2029); `pg` + `node-pg-migrate` | `https://www.postgresql.org/support/versioning/` |
-| **Redis** | **7.4** (or **7.2**) | Active security support (Redis 7.0 is EOL — do not use 7.0) | `https://redis.io/docs/latest/operate/oss_and_stack/management/security/` |
-| **Docker** | **Docker Engine + Compose v2** | Multi-stage `node:22-slim` builds; Windows 10 Docker Desktop (WSL2) | `https://docs.docker.com/compose/` |
-| **AWS Tooling** | **AWS SDK v3** (`@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`) | Modular v3 SDK + CloudFront OAC + SSM/OIDC | `https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/` |
-| **Stripe SDK** | **`stripe` (latest v17+ Node SDK)** | Requires Node 20+; test mode `PaymentIntent` & `Refund` behind `PaymentProvider` | `https://docs.stripe.com/sdks` |
+| **PostgreSQL** | **18 (`18.7` RDS)** | Supported major on Amazon RDS (`18.1`–`18.7`); PG 19 is Preview-only on RDS | `https://www.postgresql.org/support/versioning/` |
+| **PG Driver / Migrations** | **`pg` 8.x + `node-pg-migrate` 8.x/9.x** | Raw parameterized SQL (`OD-01`), `INT8` as string / `BigInt`, Node 24 compatible | `https://node-postgres.com/` |
+| **Redis** | **7.4 (`7.4.x` Extended)** | Extended release EOL **Dec 1, 2029**; pinned `redis:7.4-alpine` for Dockerized EC2 (`OD-07`). Note: AWS ElastiCache capped Redis OSS at 7.1 and uses **Valkey** (`7.2`/`8.x`) for managed scale-up | `https://redis.io/docs/latest/operate/oss_and_stack/management/security/` |
+| **Docker** | **Docker Engine + Compose v2/v5** | Multi-stage `node:24-slim` builds; note Windows 10 Docker Desktop requires ≥ 8 GB RAM | `https://docs.docker.com/compose/` |
+| **AWS Tooling** | **AWS SDK v3** (`@aws-sdk/client-s3`, `@aws-sdk/s3-presigned-post`) | Modular v3 SDK + CloudFront OAC + SSM/OIDC | `https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/` |
+| **Stripe SDK** | **`stripe` (v17+ Node SDK)** | Test mode `PaymentIntent` & `Refund` behind `PaymentProvider` | `https://docs.stripe.com/sdks` |
+| **Frontend State / Testing** | **TanStack Query v5**, **Vitest**, **Supertest**, **Playwright** | Type-safe query caching, unit/integration/concurrency tests, E2E | `https://tanstack.com/query/latest` |
 | **GitHub Actions** | `actions/checkout@v4`, `actions/setup-node@v4`, `aws-actions/configure-aws-credentials@v4` | Official v4 actions with OIDC `id-token: write` | `https://docs.github.com/en/actions` |
 
 ---
@@ -31,7 +34,7 @@ All research was conducted against official documentation during Phase 0. No fin
 - **Findings:**
   - Node.js transitioned to an annual release cadence (LTS in October), with **Node.js 22 (`Jod`)**, **Node.js 24 (`Krypton`)**, and **Node.js 26 (`Lithium`)** as supported LTS lines.
   - **Express 5** requires Node.js 18+, natively forwards rejected promises from `async` route handlers to error middleware (eliminating `express-async-handler`), and cleans up legacy routing/APIs.
-- **Decision:** Target **Node.js 22 LTS** (`node:22-slim` in Docker) with **Express 5** and strict TypeScript (`"strict": true`, `"noImplicitAny": true`), paired with **`node-postgres` (`pg`) + `node-pg-migrate`** (`OD-01`).
+- **Decision:** Target **Node.js 24 LTS (`Krypton`)** (`node:24-slim` in Docker) with **Express 5** and strict TypeScript (`"strict": true`, `"noImplicitAny": true`), paired with **`node-postgres` (`pg`) + `node-pg-migrate`** (`OD-01`).
 - **References:**
   - Node.js Release Schedule: `https://nodejs.org/en/about/previous-releases`
   - Express.js Official Docs & Migration Guide: `https://expressjs.com/en/guide/migrating-5.html`
@@ -64,7 +67,9 @@ All research was conducted against official documentation during Phase 0. No fin
     - New Stripe accounts in India are **invite-only**, focused on international expansion, with entity-specific KYC/compliance (Company, LLP, Sole Proprietorship; PAN, Aadhaar/Voter ID, IEC for physical goods exports, RBI purpose codes).
     - **Separate Charges and Transfers** and standalone transfers to connected accounts are **not supported** for India-based Stripe Connect accounts; cross-border payouts are restricted outside US, Canada, UK, EEA, and Switzerland.
     - Domestic Indian payment methods (**UPI, Netbanking, BNPL, EMIs**) are **not supported** on India-based Stripe accounts (cards supported; cross-border UPI applies only to non-India Stripe accounts).
-- **Decision:** Mount `/api/v1/webhooks/stripe` before `express.json()`, store `stripe_event_id` with a `UNIQUE` constraint, implement `StripePaymentAdapter` (test mode `PaymentIntent` + `Refund`) behind a `PaymentProvider` boundary, use an outbox worker with stable idempotency keys, and exclude Stripe Connect / real payouts (`OD-03`).
+- **Stripe ADR (`PaymentIntent` vs. `Checkout Session` with Payment Element):**
+  - Stripe recommends `Checkout Sessions` (`ui_mode: 'elements'`) for standard integrations needing built-in Stripe Tax, coupons, and adaptive pricing, while recommending `PaymentIntents` + Payment Element when the application **owns its checkout flow and state engine end-to-end**.
+  - **Decision (Retain `PaymentIntents` + Payment Element behind `PaymentProvider`):** Storefront requires multi-vendor cart decomposition (`orders` $\rightarrow$ `vendor_orders`), **15-minute** atomic PostgreSQL stock reservations (`OD-05`), per-vendor shipping (`OD-04`), custom Indian demo `CGST`/`SGST`/`IGST` snapshots (`OD-08`), async outbox creation, and retryable failed card attempts within the active reservation window. Switching to `Checkout Sessions` would cede reservation/line-item/tax control to Stripe's 24h session model.
 - **References:**
   - Stripe Webhooks Signature Verification: `https://docs.stripe.com/webhooks/signature`
   - Stripe PaymentIntent Lifecycle: `https://docs.stripe.com/payments/paymentintents/lifecycle`
