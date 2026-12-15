@@ -1,8 +1,8 @@
 # Open Decisions and Risk Register: Storefront — Inventory Platform
 
 **Document ID:** `DOC-11`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** All Pre-Implementation Decisions Locked (`2026-12-13`)
+**Phase:** Phase 0.2.1 — Final Architecture Closure & Development Readiness  
+**Status:** All Pre-Implementation Decisions Locked & Closed (`2026-12-15`)
 
 ---
 
@@ -79,7 +79,7 @@
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
 | **R-01** | Deadlocks during multi-item concurrent checkout | Medium | High | Sort `variant_id ASC` before `SELECT ... FOR UPDATE`; keep tx short; retry transient `40P01` deadlock errors |
-| **R-02** | Stripe API response lost or key expires (>24h) after `PaymentIntent` creation | Medium | High | Lease-based outbox (`locked_by`, `lease_expires_at`) + `Idempotency-Key` (`pi_create:{payment_id}`) within 24h; >24h or >15m TTL uses `payment_intents/search` (`metadata['payment_id']`) or opens `payment_reconciliation_records` (never blindly creates duplicate) |
+| **R-02** | Stripe API response lost or key expires (>24h) after `PaymentIntent` / `Refund` creation | Medium | High | Fenced lease-based outbox (`lease_token`, `claim_version`) + `Idempotency-Key` within 24h. **Beyond 24h (India-safe, no `payment_intents/search`):** known `provider_intent_id` uses `retrievePaymentIntent()`; unknown `provider_intent_id` enters `RECONCILIATION_REQUIRED` + manual Stripe Dashboard check; refunds use `GET /v1/refunds?payment_intent=...` |
 | **R-03** | Late Stripe webhook arrives after 15m reservation expired | Low | High | Lock inventory; if `available >= qty`, re-acquire & commit; if unavailable, record `payment_reconciliation_records` (`STOCK_CONFLICT_AFTER_EXPIRY`) and trigger automatic/admin-reviewed refund |
 | **R-04** | Out-of-order or concurrent duplicate Stripe webhooks | Medium | High | Unique `webhook_events.stripe_event_id`, row-level `FOR UPDATE` on `payments`/`orders`, monotonic state guards, `livemode === false` check in test mode |
 | **R-05** | Redis cache serves stale price, suspended vendor, or deleted image reference | Medium | Medium | Explicit cache invalidation on mutations, short TTL (60–300s) with jitter, server-side checkout price recomputation; public images served via CloudFront OAC (no expiring presigned GET URLs) |

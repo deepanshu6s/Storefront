@@ -52,7 +52,7 @@ Documented in [03-business-rules-and-state-machines.md](03-business-rules-and-st
 Lease-based outbox in [03-business-rules-and-state-machines.md](03-business-rules-and-state-machines.md) (§2.3) & [05-database-design.md](05-database-design.md) (§3.6): `PENDING` $\rightarrow$ `PROCESSING` (`locked_by`, `lease_expires_at`) $\rightarrow$ `SUCCEEDED` | `RETRY_PENDING` | `FAILED_PERMANENTLY` | `RECONCILED`, covering crash-before-Stripe, crash-after-Stripe, permanent `400`/`402`, transient `5xx`, and manual reconciliation.
 
 ## 12. Stripe Idempotency Recovery Rules
-Within 24h: retry with identical `pi_create:{payment_id}` / `refund:req:{id}` and deterministic payload. Beyond 24h (or past 15m TTL): abort expired `CREATE_PAYMENT_INTENT` or query `payment_intents/search` (`metadata['payment_id']`) / open `payment_reconciliation_records`—never blindly create duplicates.
+Within 24h: retry with identical `pi_create:{payment_id}` / `refund:req:{id}` and deterministic payload. Beyond 24h: see Phase 0.2.1 India-safe recovery in [15-phase-0.2.1-final-architecture-closure.md](15-phase-0.2.1-final-architecture-closure.md) (no `payment_intents/search`).
 
 ## 13. Refund and Return Data Model
 Added `refund_request_items` and `return_request_items` in [05-database-design.md](05-database-design.md) (§3.6) & [03-business-rules-and-state-machines.md](03-business-rules-and-state-machines.md) (§4) with server-authoritative item subtotal + half-up tax allocation (last-unit remainder exact), cumulative cap guard, and physical inspection (`RESTOCKABLE`/`NON_RESTOCKABLE`) required before restock.
@@ -92,18 +92,18 @@ Expanded [07-security-and-testing-strategy.md](07-security-and-testing-strategy.
 
 | Finding | Source Document | Correction | Verification Evidence (Planned Phase Gate) | Status |
 |---|---|---|---|---|
-| Composite FKs & `MATCH SIMPLE` gaps | `DOC-05` | 14-row Composite FK Matrix + `stock_reservations`->`order_items` + `refunds` check | Phase 1/5 Test #17 (`23503` constraint rejection) | **CLOSED** |
-| Product slug collision | `DOC-05`, `DOC-06`, `DOC-08` | Global `UNIQUE (LOWER(slug))` + auto-suffix | Phase 3/4 catalog uniqueness & routing tests | **CLOSED** |
-| Checkout idempotency scope & conflict | `DOC-05`, `DOC-06` | `checkout_idempotency_keys` `(customer_id, key)` + `request_fingerprint` | Phase 5 Tests #2, #3 (`422` mismatch, `409` concurrent) | **CLOSED** |
-| Synchronous webhook & missing inbox states | `DOC-03`, `DOC-05` | 10-step durable inbox (`RECEIVED`..`FAILED_PERMANENTLY`) + lease | Phase 5 Tests #5, #6, #19 (crash/replay/ordering) | **CLOSED** |
-| Outbox crash & 24h Stripe retention | `DOC-03`, `DOC-05`, `DOC-12` | Lease columns (`locked_by`, `lease_expires_at`), `CREATE_REFUND`, `payment_intents/search` / reconciliation | Phase 5 Tests #2, #4, #18, #20, #25 | **CLOSED** |
-| Async `202` checkout & `client_secret` safety | `DOC-03`, `DOC-05`, `DOC-06` | `202 Accepted`, `retrievePaymentIntent()` on `/payment-session`, no DB storage/logs | Phase 5 Test #21 (`403` unauthorized, `202` poll) | **CLOSED** |
-| Item-level partial refunds & premature status | `DOC-03`, `DOC-05`, `DOC-06` | `refund_request_items`, `return_request_items`, `CANCELLATION_PENDING`/`REFUND_PENDING`, confirmed-only `orders.status` | Phase 6 Tests #10, #23, #24, #26 | **CLOSED** |
-| Inconsistent global lock order | `DOC-03`, `DOC-05` | Unified 11-tx lock hierarchy + new-checkout exception | Phase 5 Tests #7, #8, #12, #29, #30 | **CLOSED** |
-| Ledger reversal & settlement math | `DOC-03`, `DOC-05`, `DOC-08` | Auditable subledger + `COMMISSION_REVERSAL` + 7-step settlement | Phase 6 Tests #9, #27 + reconciliation query #6 | **CLOSED** |
-| S3 upload size & quarantine exposure | `DOC-04`, `DOC-06`, `DOC-07`, `DOC-09`, `DOC-11` | Presigned POST `1..5 MiB`, `quarantine/`->`published/`, OAC `published/*`-only | Phase 3 Tests #15, #28 (CloudFront `403` on quarantine) | **CLOSED** |
-| `BIGINT` precision & demo tax rounding | `DOC-03`, `DOC-05`, `DOC-06`, `DOC-08` | `pg` `SUM()::BIGINT`, JS `BigInt`, JSON string `*_minor`, `state_code`, `CGST+SGST=tax` | Phase 1/5/6 unit + reconciliation queries #1–#5 | **CLOSED** |
-| Windows 10 / RAM / OneDrive / Versions | `DOC-00`, `DOC-09`, `DOC-10`, `DOC-12` | Host preflight recorded, Node 24 LTS + PG 18.7 + Redis 7.4, Stripe ADR | Owner review + Phase 1 CI/Docker verification | **CLOSED** |
+| Composite FKs & `MATCH SIMPLE` gaps | `DOC-05` | 14-row Composite FK Matrix + `stock_reservations`->`order_items` + `refunds` check | Phase 1/5 `TC-03` (`23503` constraint rejection) | **Design correction complete; awaiting implementation verification** |
+| Product slug collision | `DOC-05`, `DOC-06`, `DOC-08` | Global `UNIQUE (LOWER(slug))` + auto-suffix | Phase 3/4 catalog uniqueness & routing tests | **Design correction complete; awaiting implementation verification** |
+| Checkout idempotency scope & conflict | `DOC-05`, `DOC-06` | `checkout_idempotency_keys` `(customer_id, key)` + `request_fingerprint` | Phase 5 `TC-09`, `TC-10`, `TC-11` | **Design correction complete; awaiting implementation verification** |
+| Synchronous webhook & missing inbox states | `DOC-03`, `DOC-05` | 10-step durable inbox (`RECEIVED`..`FAILED_PERMANENTLY`) + lease | Phase 5 `TC-17`, `TC-18`, `TC-19` | **Design correction complete; awaiting implementation verification** |
+| Outbox crash & 24h Stripe retention | `DOC-03`, `DOC-05`, `DOC-12` | Lease columns + `CREATE_REFUND` + India-safe recovery (updated in `DOC-15`) | Phase 5 `TC-14`, `TC-15`, `TC-16`, `TC-33` | **Design correction complete; awaiting implementation verification** |
+| Async `202` checkout & `client_secret` safety | `DOC-03`, `DOC-05`, `DOC-06` | `202 Accepted`, `retrievePaymentIntent()` on `/payment-session`, no DB storage/logs | Phase 5 `TC-08`, `TC-12` (`403` unauthorized, `202` poll) | **Design correction complete; awaiting implementation verification** |
+| Item-level partial refunds & premature status | `DOC-03`, `DOC-05`, `DOC-06` | `refund_request_items`, `return_request_items`, separated `fulfillment_status`/`refund_status` | Phase 6 `TC-27`–`TC-32` | **Design correction complete; awaiting implementation verification** |
+| Inconsistent global lock order | `DOC-03`, `DOC-05` | Unified 13-tx lock hierarchy + new-checkout exception | Phase 5/6 `TC-20`–`TC-26` | **Design correction complete; awaiting implementation verification** |
+| Ledger reversal & settlement math | `DOC-03`, `DOC-05`, `DOC-08` | Auditable subledger + `COMMISSION_REVERSAL` + 7-step settlement | Phase 6 `TC-35` + reconciliation query #6 | **Design correction complete; awaiting implementation verification** |
+| S3 upload size & quarantine exposure | `DOC-04`, `DOC-06`, `DOC-07`, `DOC-09`, `DOC-11` | Presigned POST `1..5 MiB`, `quarantine/`->`published/`, OAC `published/*`-only | Phase 3 `TC-04`, `TC-05` (CloudFront `403` on quarantine) | **Design correction complete; awaiting implementation verification** |
+| `BIGINT` precision & demo tax rounding | `DOC-03`, `DOC-05`, `DOC-06`, `DOC-08` | `pg` `SUM()::BIGINT`, JS `BigInt`, JSON string `*_minor`, `state_code`, `CGST+SGST=tax` | Phase 1/5/6 unit + reconciliation queries #1–#5 | **Design correction complete; awaiting implementation verification** |
+| Windows 10 / RAM / OneDrive / Versions | `DOC-00`, `DOC-09`, `DOC-10`, `DOC-12` | Host preflight recorded, Node 24 LTS + PG 18.7 + Redis 7.4, Vite 8.4, Actions v6 | Owner decision pending + Phase 1 `TC-07` | **Owner decision pending** |
 
 ## 24. Document Traceability Matrix & Official References
 - Updated: `DOC-00`, `DOC-01`, `DOC-02`, `DOC-03`, `DOC-04`, `DOC-05`, `DOC-06`, `DOC-07`, `DOC-08`, `DOC-09`, `DOC-10`, `DOC-11`, `DOC-12`, and created `DOC-14` (`14-phase-0.2-technical-integrity-review.md`).

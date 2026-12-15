@@ -1,8 +1,8 @@
 # System Architecture: Storefront — Inventory Platform
 
 **Document ID:** `DOC-04`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Refined Blueprint
+**Phase:** Phase 0.2.1 — Final Architecture Closure & Development Readiness  
+**Status:** Closed & Verified Blueprint (`2026-12-15`)
 
 ---
 
@@ -41,8 +41,8 @@ flowchart LR
     V -->|HTTPS| EC2
     A -->|HTTPS| EC2
     C -->|Catalog Images| CF
-    CF -->|OAC Private Read| S3
-    V -->|Presigned PUT Upload| S3
+    CF -->|OAC Private Read (published/* only)| S3
+    V -->|Presigned POST Upload (quarantine/)| S3
     EC2 -->|Parameterized SQL / ACID Tx| RDS
     EC2 -->|Cache-Aside / Locks| REDIS
     EC2 -->|PaymentIntents / Refunds| STRIPE
@@ -86,7 +86,7 @@ flowchart TD
 | **catalog** | `categories`, `tax_profiles`, `products`, `product_variants`, `product_images` | vendors, cache (Redis), storage (S3) |
 | **inventory** | `inventory`, `inventory_movements`, `stock_reservations` | catalog (composite variant ownership) |
 | **cart** | `carts`, `cart_items` | catalog (active check & pricing) |
-| **checkout** | Orchestrates order creation + tax snapshot + reservation + outbox | cart, inventory, orders, payments |
+| **checkout** | `checkout_idempotency_keys`; orchestrates order creation + tax snapshot + reservation + outbox | cart, inventory, orders, payments |
 | **orders** | `orders`, `vendor_orders`, `order_items`, `order_item_tax_components` | inventory, vendors |
 | **payments** | `payments`, `payment_attempts`, `outbox_events`, `webhook_events`, `refund_requests`, `return_requests`, `refunds`, `payment_reconciliation_records`, `vendor_ledger_entries`, `vendor_settlements` | `PaymentProvider` (Stripe Test / Mock), orders, inventory |
 | **admin** | `audit_logs`, moderation, reconciliation, analytics queries | vendors, catalog, orders, payments |

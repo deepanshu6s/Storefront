@@ -1,28 +1,28 @@
 # Technical Research & Official References: Storefront — Inventory Platform
 
 **Document ID:** `DOC-12`  
-**Phase:** Phase 0.2 — Technical Integrity & Compatibility Refresh  
-**Status:** Verified (`2026-12-14`)
+**Phase:** Phase 0.2.1 — Technology & Compatibility Closure  
+**Status:** Verified (`2026-12-15`)
 
 ---
 
-## 2. Supported Technology Version Matrix (Verified `2026-12-14`)
+## 2. Supported Technology Version Matrix (Verified `2026-12-15`)
 
 | Layer / Tool | Selected Version | Support Status & Notes | Official Reference |
 |---|---|---|---|
-| **Node.js** | **24 LTS (`Krypton`)** | Maintenance LTS through **April 30, 2028**; matches `node:24-slim` and host `v24.21.0` (Node 26 `Lithium` is Active LTS through April 2029; Node 24 chosen for broader native/CJS/ESM ecosystem stability) | `https://nodejs.org/en/about/previous-releases` |
-| **React** | **19.x** | Current stable major; compatible with Vite + TypeScript 5 + TanStack Query v5 | `https://react.dev/versions` |
-| **TypeScript** | **5.x** | Active major line; `"strict": true`, `"noImplicitAny": true` | `https://www.typescriptlang.org/docs/` |
-| **Vite** | **6.x** | Active stable bundler for React 19 + TS | `https://vite.dev/` |
-| **Express** | **5.x** | Active stable release (requires Node 18+); native async error forwarding | `https://expressjs.com/en/guide/migrating-5.html` |
-| **PostgreSQL** | **18 (`18.7` RDS)** | Supported major on Amazon RDS (`18.1`–`18.7`); PG 19 is Preview-only on RDS | `https://www.postgresql.org/support/versioning/` |
-| **PG Driver / Migrations** | **`pg` 8.x + `node-pg-migrate` 8.x/9.x** | Raw parameterized SQL (`OD-01`), `INT8` as string / `BigInt`, Node 24 compatible | `https://node-postgres.com/` |
-| **Redis** | **7.4 (`7.4.x` Extended)** | Extended release EOL **Dec 1, 2029**; pinned `redis:7.4-alpine` for Dockerized EC2 (`OD-07`). Note: AWS ElastiCache capped Redis OSS at 7.1 and uses **Valkey** (`7.2`/`8.x`) for managed scale-up | `https://redis.io/docs/latest/operate/oss_and_stack/management/security/` |
-| **Docker** | **Docker Engine + Compose v2/v5** | Multi-stage `node:24-slim` builds; note Windows 10 Docker Desktop requires ≥ 8 GB RAM | `https://docs.docker.com/compose/` |
-| **AWS Tooling** | **AWS SDK v3** (`@aws-sdk/client-s3`, `@aws-sdk/s3-presigned-post`) | Modular v3 SDK + CloudFront OAC + SSM/OIDC | `https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/` |
-| **Stripe SDK** | **`stripe` (v17+ Node SDK)** | Test mode `PaymentIntent` & `Refund` behind `PaymentProvider` | `https://docs.stripe.com/sdks` |
+| **Node.js** | **24 LTS (`Krypton`)** | Maintenance LTS through **April 30, 2028**; matches `node:24-slim` and host `v24.21.0` | `https://nodejs.org/en/about/previous-releases` |
+| **React** | **19.3.x (`19.3.1`)** | Current stable 19.x patch; compatible with Vite 8 + TypeScript 5 + TanStack Query v5 | `https://react.dev/versions` |
+| **TypeScript** | **5.9.x (`5.9.3`)** | Current 5.x stable line; `"strict": true`, `"noImplicitAny": true` | `https://www.typescriptlang.org/docs/` |
+| **Vite** | **8.4.x (`8.4.3`)** | Current supported Vite 8 release (Rolldown bundler; Vite 6 is EOL for regular maintenance) | `https://vite.dev/` |
+| **Express** | **5.3.x (`5.3.0`)** | Active 5.x stable release (requires Node 18+); native async error forwarding | `https://expressjs.com/en/guide/migrating-5.html` |
+| **PostgreSQL** | **18 (`18.7` RDS)** | Supported major on Amazon RDS (`18.1`–`18.7`, Standard Support until Feb 2031; PG 19 is Preview-only on RDS) | `https://www.postgresql.org/docs/release/18.7/` |
+| **PG Driver / Migrations** | **`pg` `8.23.x` + `node-pg-migrate` `9.0.x`** | Raw parameterized SQL (`OD-01`), `INT8` as string / `BigInt`, Node 24 & PG 18 compatible | `https://node-postgres.com/` |
+| **Redis** | **7.4 (`7.4.12` Extended)** | Extended release EOL **Dec 1, 2029**; pinned `redis:7.4-alpine` for Dockerized EC2 (`OD-07`). Note: AWS ElastiCache capped Redis OSS at 7.1 and uses **Valkey** (`7.2`/`8.x`) for managed scale-up | `https://redis.io/docs/latest/operate/oss_and_stack/management/security/` |
+| **Docker** | **Docker Engine + Compose v2/v5** | Multi-stage `node:24-slim` builds in Linux CI & EC2 prod; note Windows 10 Docker Desktop requires ≥ 8 GB RAM | `https://docs.docker.com/desktop/setup/install/windows-install/` |
+| **AWS Tooling** | **`@aws-sdk/client-s3` `3.1190.x` + `@aws-sdk/s3-presigned-post` `3.1189.x`** | Modular v3 SDK + CloudFront OAC + SSM/OIDC | `https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/` |
+| **Stripe SDK** | **`stripe` `23.x` (`23.3.0`)** | `engines.node >= 20`, Node 24 LTS compatible; test mode `PaymentIntent` & `Refund` behind `PaymentProvider` | `https://docs.stripe.com/sdks` |
 | **Frontend State / Testing** | **TanStack Query v5**, **Vitest**, **Supertest**, **Playwright** | Type-safe query caching, unit/integration/concurrency tests, E2E | `https://tanstack.com/query/latest` |
-| **GitHub Actions** | `actions/checkout@v4`, `actions/setup-node@v4`, `aws-actions/configure-aws-credentials@v4` | Official v4 actions with OIDC `id-token: write` | `https://docs.github.com/en/actions` |
+| **GitHub Actions** | **`actions/checkout@v6`**, **`actions/setup-node@v6`**, **`aws-actions/configure-aws-credentials@v6`** | Current v6 major releases (Node 24 runner support); pinned to full 40-char commit SHAs in workflows with OIDC `id-token: write` | `https://docs.github.com/en/actions` |
 
 ---
 
@@ -61,7 +61,7 @@ All research was conducted against official documentation during Phase 0. No fin
 - **Findings (Retrieved `2026-12-13` from Official Stripe Docs & Support):**
   - `stripe.webhooks.constructEvent(rawBody, sig, webhookSecret)` requires the **exact unparsed raw request body** (`express.raw({ type: 'application/json' })`). Global `express.json()` middleware must not parse the webhook route beforehand.
   - **Stripe PaymentIntent Statuses:** `requires_payment_method` (initial or after a failed payment attempt—intent remains reusable), `requires_confirmation`, `requires_action` (e.g., 3DS authentication), `processing`, `requires_capture`, `succeeded`, and `canceled`.
-  - **Stripe Idempotency Retention & Metadata Search:** Stripe API v1 retains `Idempotency-Key` entries for **at least 24 hours** (max 255 chars; requires identical parameters). Beyond 24h, keys are purged—recovery must check `payment_intents/search` via attached `metadata` (`payment_id`, `order_id`) or reconcile manually rather than blindly retrying creation.
+  - **Stripe Idempotency Retention & India Search Restriction:** Stripe API v1 retains `Idempotency-Key` entries for **at least 24 hours** (max 255 chars; requires identical parameters). **Crucial India Limitation:** Official Stripe documentation for `GET /v1/payment_intents/search` explicitly states **"Search functionality is not available to merchants in India"** (and search indexing is eventually consistent). Therefore, Storefront **never** calls `payment_intents/search`. Beyond 24h, recovery uses `retrievePaymentIntent()` (known ID), `RECONCILIATION_REQUIRED` + manual Stripe Dashboard investigation (unknown ID, with `GET /v1/payment_intents` bounded `created` list as supplementary diagnostic evidence only), and `GET /v1/refunds?payment_intent=...` (`refunds/list`) for refunds.
   - **Stripe Refund Webhooks:** `charge.refunded` sets `refunded === true` only on full refunds (check `charge.amount_refunded` for partials); also subscribe to `refund.created`, `refund.updated`, and `refund.failed` for per-refund tracking.
   - **Stripe India Account & Marketplace Restrictions:**
     - New Stripe accounts in India are **invite-only**, focused on international expansion, with entity-specific KYC/compliance (Company, LLP, Sole Proprietorship; PAN, Aadhaar/Voter ID, IEC for physical goods exports, RBI purpose codes).
@@ -74,8 +74,9 @@ All research was conducted against official documentation during Phase 0. No fin
   - Stripe Webhooks Signature Verification: `https://docs.stripe.com/webhooks/signature`
   - Stripe PaymentIntent Lifecycle: `https://docs.stripe.com/payments/paymentintents/lifecycle`
   - Stripe Idempotent Requests (24h Retention): `https://docs.stripe.com/api/idempotent_requests`
-  - Stripe PaymentIntent Search & Metadata: `https://docs.stripe.com/api/payment_intents/search`
-  - Stripe Refund Webhooks: `https://docs.stripe.com/api/refunds`
+  - Stripe PaymentIntent Search (India Restriction): `https://docs.stripe.com/api/payment_intents/search`
+  - Stripe PaymentIntent List: `https://docs.stripe.com/api/payment_intents/list`
+  - Stripe Refund List & Webhooks: `https://docs.stripe.com/api/refunds/list` & `https://docs.stripe.com/api/refunds`
   - Stripe India Support for Marketplaces: `https://support.stripe.com/questions/stripe-india-support-for-marketplaces`
   - Details Needed to Create an Account with Stripe in India: `https://support.stripe.com/questions/details-needed-to-create-an-account-with-stripe-in-india`
   - Supported Payment Methods, Currencies, and Businesses for Stripe Accounts in India: `https://support.stripe.com/questions/supported-payment-methods-currencies-and-businesses-for-stripe-accounts-in-india`

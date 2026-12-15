@@ -1,8 +1,8 @@
 # User Journeys and Permissions: Storefront — Inventory Platform
 
 **Document ID:** `DOC-02`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Refined Blueprint
+**Phase:** Phase 0.2.1 — Final Architecture Closure & Development Readiness  
+**Status:** Closed & Verified Blueprint (`2026-12-15`)
 
 ---
 
@@ -23,7 +23,7 @@
 2. **Approval & Store Setup:** Admin approves application $\rightarrow$ `VENDOR` role is added in `user_roles` (**`CUSTOMER` role remains intact**) and `stores` record is created/activated (`ACTIVE`). Vendor uploads store logo/banner to S3 via presigned URL.
 3. **Catalog & Inventory:** Vendor creates products, adds variants with unique SKUs and INR paise prices, uploads product images, and records initial stock (`RESTOCK` movement).
 4. **Operations:** Vendor monitors low-stock dashboard, records manual adjustments (`DAMAGE`, `CORRECTION`) with notes, and views incoming `vendor_orders` (only their own items, resolved via authenticated `user_id` $\rightarrow$ `stores.owner_user_id`, never trusting a request-body `store_id`).
-5. **Fulfillment:** Vendor transitions suborder `PAID` $\rightarrow$ `PROCESSING` $\rightarrow$ `SHIPPED` (with carrier/tracking) $\rightarrow$ `DELIVERED`.
+5. **Fulfillment:** Vendor transitions suborder `fulfillment_status`: `PAID` $\rightarrow$ `PROCESSING` $\rightarrow$ `SHIPPED` (with carrier/tracking) $\rightarrow$ `DELIVERED` (independent of `refund_status` so partial refunds never erase fulfillment history).
 
 > **Multi-Role Principle:** Approving a vendor **adds** `VENDOR` to `user_roles` without removing `CUSTOMER`. A vendor continues to shop, manage addresses, place orders, and request cancellations/refunds as a customer while independently operating their single owned store.
 

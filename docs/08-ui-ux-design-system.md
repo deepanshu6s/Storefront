@@ -1,8 +1,8 @@
 # UI/UX Design System & Screen Inventory: Storefront — Inventory Platform
 
 **Document ID:** `DOC-08`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Refined Blueprint
+**Phase:** Phase 0.2.1 — Final Architecture Closure & Development Readiness  
+**Status:** Closed & Verified Blueprint (`2026-12-15`)
 
 ---
 
@@ -81,8 +81,8 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 
 ### 4. Customer Cart & Checkout (`/cart`, `/checkout`, `/checkout/result`)
 - **Structure & Hierarchy:** Multi-vendor grouped cart (items grouped by Vendor Store with per-store subtotal & flat/free-threshold shipping preview). Checkout splits into left (Saved Indian Address selector with 6-digit PIN & state, per-vendor suborder breakdown + **Demo GST Tax Breakdown (`CGST`/`SGST` or `IGST`, clearly labelled as demonstration)**, Stripe Payment Element for **test-mode cards only**) and right (sticky Order Summary + 15-minute reservation countdown once initiated).
-- **Interaction & Edge States:** `POST /api/v1/checkout` (`Idempotency-Key`) returns `202 Accepted` $\rightarrow$ polls `/orders/:orderId/payment-session` while initialization is pending (with timeout fallback + retry button after 15s) $\rightarrow$ mounts Stripe Elements (or shows clear unavailable/retry banner if Stripe is unreachable) $\rightarrow$ handles 3DS `requires_action` seamlessly $\rightarrow$ page refresh resumes active order/session state from server (`GET /orders/:orderId/payment-session`). If the 15m reservation hits `00:00`, disables Payment Element and offers **"Return to Cart & Re-check Stock"**. `/checkout/result` polls `GET /orders/:orderId` (`PAID` only via webhook; after 20s shows non-blocking pending-confirmation notice). Empty `/cart` shows editorial empty state with Browse Catalog CTA.
-- **Refund Display Rule:** Order/suborder UI **never** displays money as `Refunded` while `refunds.status` is `PENDING` or `PROCESSING`; show `Cancellation Pending` / `Refund Pending` badge until `refunds.status === 'SUCCEEDED'`.
+- **Interaction & Edge States:** `POST /api/v1/checkout` (`Idempotency-Key`) returns `202 Accepted` $\rightarrow$ polls `/orders/:orderId/payment-session` while initialization is pending (with timeout fallback + retry button after 15s; if `payments.status = 'CANCELED'`, shows error + "Return to Cart") $\rightarrow$ mounts Stripe Elements (or shows clear unavailable/retry banner if Stripe is unreachable) $\rightarrow$ handles 3DS `requires_action` seamlessly $\rightarrow$ page refresh resumes active order/session state from server (`GET /orders/:orderId/payment-session`). If the 15m reservation hits `00:00`, disables Payment Element and offers **"Return to Cart & Re-check Stock"**. `/checkout/result` polls `GET /orders/:orderId` (`PAID` only via webhook; after 20s shows non-blocking pending-confirmation notice; if `orders.status = 'RECONCILIATION_REQUIRED'`, displays a clear **Pending Reconciliation / Auto-Refund** notice). Empty `/cart` shows editorial empty state with Browse Catalog CTA.
+- **Refund Display Rule:** Order/suborder UI **never** displays money as `Refunded` while `refunds.status` is `PENDING` or `PROCESSING`; show `Cancellation Pending` / `Refund Pending` badge until `refunds.status === 'SUCCEEDED'`. Customer Order Detail (`/orders/:orderId`) displays **two independent badges** per vendor suborder (`fulfillment_status` + `refund_status` when `!== 'NONE'`) alongside item-level return/inspection status (`INSPECTED_NON_RESTOCKABLE` shown distinctly from restocked items).
 - **Desktop / Mobile:** 65/35 2-column checkout on desktop; single column with collapsible summary accordion on mobile.
 
 ### 5. Vendor Overview Dashboard (`/vendor`)
@@ -97,11 +97,11 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 ### 7. Vendor Product Management (`/vendor/products`, `/vendor/products/new`, `/:id/edit`)
 - **Structure & Hierarchy:** Status tabs (`DRAFT`, `ACTIVE`, `ARCHIVED`, `MODERATED`) + table; multi-section editor (Details, Category, CloudFront/S3 drag-and-drop image uploader with 5 MB / JPEG-PNG-WEBP validation, Variant/SKU matrix with INR `₹` price & Demo Tax Profile selector).
 
-### 8. Vendor Order Fulfillment (`/vendor/orders`, `/vendor/orders/:id`)
-- **Structure & Hierarchy:** Status tabs (`PAID`, `PROCESSING`, `SHIPPED`, `DELIVERED`, `CANCELLED`, `REFUND_REQUESTED`, `REFUNDED`). Detail view shows customer delivery address (state/PIN), line items, demo tax snapshot, and transition controls (`Mark Processing`, `Ship` with carrier & tracking number, `Mark Delivered`, or `Inspect Return` for `RESTOCKABLE` / `NON_RESTOCKABLE`).
+### 8. Vendor Order Fulfillment & Ledger (`/vendor/orders`, `/vendor/orders/:id`, `/vendor/ledger`)
+- **Structure & Hierarchy:** Independent Fulfillment tabs (`All`, `Paid`, `Processing`, `Shipped`, `Delivered`, `Cancellation Pending`, `Cancelled`) + independent Refund filter (`All`, `Refund Requested`, `Refund Pending`, `Partially Refunded`, `Refunded`). Detail view shows customer delivery address (state/PIN), line items, demo tax snapshot, both `fulfillment_status` and `refund_status` badges, and transition controls (`Mark Processing`, `Ship` with carrier & tracking number, `Mark Delivered`, or `Authorize`/`Receive`/`Inspect Return` for `RESTOCKABLE` / `NON_RESTOCKABLE`). `/vendor/ledger` displays append-only `vendor_ledger_entries` with prominent **Net Vendor Payable — Demonstration Ledger (Not Bank Transfer)** banner.
 
-### 9. Admin Marketplace Overview (`/admin`)
-- **Structure & Hierarchy:** 240px admin sidebar (Overview, Vendor Applications, Vendors, Users, Categories, Moderation, Orders & Payments, Reconciliation, Refunds, Tax Profiles, Ledger, Audit Logs). KPIs: Marketplace GMV `₹`, Active Vendors, Pending Applications, Open Reconciliation Anomalies, Pending Refunds.
+### 9. Admin Marketplace Overview, Orders & Reconciliation (`/admin`, `/admin/orders`, `/admin/reconciliation`, `/admin/ledger`)
+- **Structure & Hierarchy:** 240px admin sidebar (Overview, Vendor Applications, Vendors, Users, Categories, Moderation, Orders & Payments, Reconciliation, Refunds, Tax Profiles, Ledger, Audit Logs). Global **Pending Reconciliation Alert Banner** appears whenever `payment_reconciliation_records (OPEN)` or `FAILED_PERMANENTLY` outbox/inbox rows exist. KPIs: Marketplace GMV `₹`, Active Vendors, Pending Applications, Open Reconciliation Anomalies, Pending Refunds. `/admin/orders` & `/admin/refunds` show `orders.status`, per-suborder `fulfillment_status` + `refund_status`, `refunds.status`, and `return_requests` inspection state. `/admin/ledger` carries the explicit simulated-settlement disclaimer.
 
 ### 10. Admin Vendor Approval & Moderation (`/admin/applications`, `/admin/products`)
 - **Structure & Hierarchy:** Queue tabs (`PENDING`, `APPROVED`, `REJECTED`); split-drawer inspector showing applicant business details, origin state, and **Approve** (creates `ACTIVE` store + adds `VENDOR` role while keeping `CUSTOMER`) or **Reject** (mandatory reason, logged in `audit_logs`). Product Moderation table allows unpublishing (`MODERATED`) violating listings with audit trail.
@@ -138,7 +138,8 @@ Storefront pairs **editorial restraint** (generous whitespace, crisp typography,
 |   (CloudFront OAC)                | Terracotta Pour-Over Set (Fraunces|
 |                                   | ₹1,850.00   SKU: SC-PO-01         |
 | [Thumb1] [Thumb2] [Thumb3]        | Variants: [ Natural ] [ Slate ]   |
-|                                   | Status: In Stock (12 available)   |
+|                                   | Status: In Stock (12 listed —     |
+|                                   |         confirmed at checkout)    |
 |                                   | Qty: [-] 1 [+]  [ Add to Cart ]   |
 |                                   | Demo Tax: GST Demo 12% profile    |
 +-----------------------------------+-----------------------------------+

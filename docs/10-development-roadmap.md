@@ -1,8 +1,8 @@
 # Development Roadmap: Storefront — Inventory Platform
 
 **Document ID:** `DOC-10`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Refined Blueprint
+**Phase:** Phase 0.2.1 — Final Architecture Closure & Development Readiness  
+**Status:** Closed & Verified Blueprint (`2026-12-15`)
 
 ---
 
@@ -12,10 +12,10 @@ Each phase is a self-contained engineering milestone with explicit prerequisites
 
 | Phase | Title | Core Focus |
 |---|---|---|
-| **Phase 0 / 0.1 / 0.2** | Project Discovery, Refinement & Integrity Audit | 15 planning documents (`DOC-00`–`DOC-14`), Stripe India & AWS S3/OAC verification, locked decisions (`OD-01`–`OD-08`), Phase 0.2 readiness audit *(Current)* |
+| **Phase 0 / 0.1 / 0.2 / 0.2.1** | Project Discovery, Refinement & Closure | 16 planning documents (`DOC-00`–`DOC-15`), Stripe India & AWS S3/OAC verification, locked decisions (`OD-01`–`OD-08`), Phase 0.2.1 closure *(Current)* |
 | **Phase 1** | Foundation, Monorepo, Docker, CI & DB Schema | Windows 10/PS setup, TS strict, Docker Compose (PG + Redis), `pg` + `node-pg-migrate`, GitHub Actions `ci.yml`, health checks |
 | **Phase 2** | Auth, RBAC, Users, Vendor Onboarding & AWS Prep | Registration, JWT + rotating DB refresh tokens, `user_roles`, vendor apps + audit logs, **AWS staging/IAM/SG prep (no paid provisioning)** |
-| **Phase 3** | S3 + CloudFront OAC, Catalog, Tax Profiles & Inventory | S3 presigned PUT + magic-byte verify, CloudFront OAC delivery, demo `tax_profiles`, composite FKs, `inventory_movements` |
+| **Phase 3** | S3 + CloudFront OAC, Catalog, Tax Profiles & Inventory | S3 presigned POST (`quarantine/` $\rightarrow$ `published/`) + magic-byte verify, CloudFront OAC delivery, demo `tax_profiles`, composite FKs, `inventory_movements` |
 | **Phase 4** | Public Storefront, Cart, Redis & Latency Benchmark | Customer storefront (`en-IN` INR), cart, Redis cache-aside + fallback + **reproducible ≥ 20% latency benchmark** |
 | **Phase 5** | Concurrent Checkout, Outbox, Stripe & Reservations | Global lock-order protocol, `orders` $\rightarrow$ `stock_reservations`, outbox `PaymentIntent` worker, raw-body webhooks, 60s expiry worker |
 | **Phase 6** | Fulfillment, Returns, Refunds & Vendor Ledger | Suborder fulfillment, pre-ship cancel vs. physical return inspection, cumulative-capped refunds, simulated `vendor_ledger_entries`, consoles |
@@ -26,10 +26,10 @@ Each phase is a self-contained engineering milestone with explicit prerequisites
 ## Detailed Phase Breakdown
 
 ### Phase 1: Foundation, Monorepo, Docker, CI & Core DB Schema
-- **Prerequisites:** Phase 0.1/0.2 refined blueprint approved (`OD-01`–`OD-08` locked, `DOC-14` integrity gate passed).
-- **Tasks:** Initialize `client/` (React 19 + Vite + TS) and `server/` (Express 5 + Node 24 LTS + TS strict), Windows 10 PowerShell cross-platform npm scripts (`cross-env`), `pg` + `node-pg-migrate` (`OD-01`) with `withTransaction` helper and typed `BigInt` query mappers, ESLint/Prettier, Dockerfiles (`node:24-slim`) + `docker-compose.yml` (PostgreSQL 18, Redis 7.4), GitHub Actions `ci.yml` (lint, typecheck, tests), initial schema migrations (`DOC-05` including `user_roles`, composite ownership FKs, INR `BIGINT` paise constraints, and append-only `inventory_movements`), `/health/live` & `/health/ready` (Redis optional/degraded), design system CSS tokens + `BigInt`-safe `en-IN` INR formatter (`DOC-08`).
+- **Prerequisites:** Phase 0.2.1 closed blueprint approved (`OD-01`–`OD-08` locked, `DOC-15` closure gate passed).
+- **Tasks:** Initialize `client/` (React 19 + Vite 8 + TS) and `server/` (Express 5 + Node 24 LTS + TS strict), Windows 10 PowerShell cross-platform npm scripts (`cross-env`), `pg` + `node-pg-migrate` (`OD-01`) with `withTransaction` helper and typed `BigInt` query mappers, ESLint/Prettier, Dockerfiles (`node:24-slim`) + `docker-compose.yml` / `docker-compose.test.yml` (PostgreSQL 18, Redis 7.4), GitHub Actions `ci.yml` (`actions/checkout@v6`, `actions/setup-node@v6`, SHA-pinned), initial schema migrations (`DOC-05` including `user_roles`, `checkout_idempotency_keys`, composite ownership FKs, INR `BIGINT` paise constraints, and append-only `inventory_movements`), `/health/live` & `/health/ready` (Redis optional/degraded), design system CSS tokens + `BigInt`-safe `en-IN` INR formatter (`DOC-08`).
 - **Tests:** Healthcheck integration tests (including Redis-down degraded `/health/ready`), DB constraint tests (`on_hand >= 0`, `reserved <= on_hand`, composite ownership FKs).
-- **Acceptance Criteria:** `docker compose up` starts all services cleanly on Windows 10 Docker Desktop; migrations apply & rollback cleanly; `ci.yml` passes.
+- **Acceptance Criteria:** Local dev services start cleanly under **Option A** (native PostgreSQL 18 + local/WSL2 Redis on `5.89 GB` Windows 10) or **Option B/C** (`docker compose` on Fedora / ≥ 8 GB host); `node-pg-migrate` applies & rolls back cleanly; GitHub Actions `ci.yml` passes on Linux (`ubuntu-latest`) including `docker-compose.test.yml` integration suite and `node:24-slim` build. *(Docker Desktop on the owner's 5.89 GB Windows 10 Home host is explicitly NOT a Phase 1 gate.)*
 
 ### Phase 2: Auth, RBAC, Users, Vendor Onboarding & AWS Staging Prep
 - **Prerequisites:** Phase 1 complete.
@@ -39,7 +39,7 @@ Each phase is a self-contained engineering milestone with explicit prerequisites
 
 ### Phase 3: S3 + CloudFront OAC, Catalog, Demo Tax Profiles & Inventory Ledger
 - **Prerequisites:** Phase 2 complete (`OD-06` locked to Private S3 + CloudFront OAC).
-- **Tasks:** S3 presigned PUT endpoint + MIME/5 MB/magic-byte validation + image attach/reorder/delete, CloudFront OAC URL delivery config, hierarchical categories, configurable demo `tax_profiles`, vendor product/variant/SKU CRUD (composite store ownership), inventory adjustment service (`FOR UPDATE` + `inventory_movements`), low-stock queries, Vendor Product & Inventory Console UI.
+- **Tasks:** S3 presigned POST endpoint (`@aws-sdk/s3-presigned-post` into `quarantine/`, `1..5 MiB`) + MIME/magic-byte/checksum verification + `CopyObject` promotion to immutable `published/`, CloudFront OAC `published/*`-only URL delivery config, hierarchical categories, configurable demo `tax_profiles`, vendor product/variant/SKU CRUD (composite store ownership), inventory adjustment service (`FOR UPDATE` + `inventory_movements`), low-stock queries, Vendor Product & Inventory Console UI.
 - **Tests:** Cross-vendor isolation tests, negative stock guard tests, malicious/spoofed magic-byte upload rejection tests.
 - **Acceptance Criteria:** Vendors manage only their own products/inventory; every stock change writes an immutable `inventory_movements` row.
 
@@ -52,7 +52,7 @@ Each phase is a self-contained engineering milestone with explicit prerequisites
 
 ### Phase 5: Concurrent Checkout, Global Lock Order, Outbox & Stripe Test Mode
 - **Prerequisites:** Phase 4 complete (`OD-03`, `OD-04`, `OD-05` locked).
-- **Tasks:** Checkout service following global lock hierarchy (`orders` $\rightarrow$ `payments` $\rightarrow$ `vendor_orders` $\rightarrow$ `inventory ORDER BY variant_id ASC` $\rightarrow$ `stock_reservations`) + demo tax snapshots (`CGST`/`SGST`/`IGST`) + per-vendor shipping, `PaymentProvider` boundary (`StripePaymentAdapter` test mode + `MockPaymentAdapter` with prod fail-fast guard), outbox `PaymentIntent` worker with stable idempotency keys, raw-body `/api/v1/webhooks/stripe` with `webhook_events` + `payment_attempts` + `payment_reconciliation_records`, 60s reservation expiry worker (two-step candidate + global lock order), Checkout & Payment Result UI.
+- **Tasks:** 3-tx durable checkout (`checkout_idempotency_keys`, `202 Accepted` async response + `/orders/:orderId/payment-session` polling) following global lock hierarchy (`orders` $\rightarrow$ `payments` $\rightarrow$ `vendor_orders` $\rightarrow$ `order_items` $\rightarrow$ `inventory ORDER BY variant_id ASC` $\rightarrow$ `stock_reservations`) + demo tax snapshots (`CGST`/`SGST`/`IGST`) + per-vendor shipping, `PaymentProvider` boundary (`StripePaymentAdapter` test mode + `MockPaymentAdapter` with prod fail-fast guard), fenced lease-based outbox `PaymentIntent` worker + India-safe 24h recovery (no `payment_intents/search`), raw-body `/api/v1/webhooks/stripe` durable inbox (`RECEIVED`..`FAILED_PERMANENTLY`), 60s reservation expiry worker + `EXPIRED -> COMMITTED` late recovery, Checkout & Payment Result UI.
 - **Tests:** **20-thread concurrency test on last 5 units**, concurrent expiry-vs-webhook deadlock test, duplicate/out-of-order webhook replay test, lost-response outbox recovery test, late-webhook reconciliation test.
 - **Acceptance Criteria:** Zero overselling, zero deadlocks, zero negative stock; duplicate webhooks are idempotent no-ops; redirect alone never marks order `PAID`.
 

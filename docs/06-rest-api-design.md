@@ -1,8 +1,8 @@
 # REST API Design: Storefront — Inventory Platform
 
 **Document ID:** `DOC-06`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Refined Blueprint
+**Phase:** Phase 0.2.1 — Final Architecture Closure & Development Readiness  
+**Status:** Closed & Verified Blueprint (`2026-12-15`)
 
 ---
 
@@ -64,8 +64,12 @@
 | `POST` | `/auth/refresh` | Refresh Cookie + CSRF | Rotate refresh token & issue new access token |
 | `GET` | `/me` | Authenticated | Get current user profile & `roles[]` |
 | `PATCH` | `/me` | Authenticated | Update profile name/password |
-| `GET / DELETE` | `/me/sessions/:sessionId?` | Authenticated | List active sessions / revoke specific device session |
-| `GET/POST/PATCH/DELETE` | `/me/addresses/:id?` | Customer / Vendor | Manage saved delivery addresses |
+| `GET` | `/me/sessions` | Authenticated | List active sessions for current user |
+| `DELETE` | `/me/sessions/:sessionId` | Authenticated | Revoke a specific device session |
+| `GET` | `/me/addresses` | Customer / Vendor | List saved Indian delivery addresses |
+| `POST` | `/me/addresses` | Customer / Vendor | Create saved Indian delivery address |
+| `PATCH` | `/me/addresses/:id` | Customer / Vendor | Update saved delivery address |
+| `DELETE` | `/me/addresses/:id` | Customer / Vendor | Delete saved delivery address |
 
 ### 2.2 Public Catalog (`/api/v1/catalog`) — *Redis Cached*
 | Method | Path | Auth | Purpose |
@@ -84,7 +88,7 @@
 | `DELETE` | `/cart/items/:itemId` | Customer / Vendor | Remove item from cart |
 | `POST` | `/checkout` | Customer (incl. Vendor-as-Customer) | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required); returns **`202 Accepted`** `{ order_id, payment_id, status: 'INITIALIZING', expires_at }` *(or `201` if fast-path completes)* |
 | `GET` | `/orders` | Customer | List customer's own orders |
-| `GET` | `/orders/:orderId` | Customer (`orders.customer_id === req.user.id`) | Full order + vendor suborders + demo tax breakdown + payment/refund status |
+| `GET` | `/orders/:orderId` | Customer (`orders.customer_id === req.user.id`) | Full order + vendor suborders (`fulfillment_status` & `refund_status` separated) + demo tax breakdown + payment/refund status |
 | `GET` | `/orders/:orderId/payment-session` | Customer (`orders.customer_id === req.user.id`) | Poll/retrieve `payments.status` & `client_secret` (fetched via `PaymentProvider.retrievePaymentIntent()`, never stored in DB) |
 | `POST` | `/orders/:orderId/retry-payment` | Customer (`orders.customer_id === req.user.id`) | Create replacement PaymentIntent only when `orders.status='PENDING_PAYMENT'`, reservation is active, and prior intent is `CANCELED` |
 | `POST` | `/orders/:orderId/vendor-orders/:voId/cancel` | Customer (`orders.customer_id === req.user.id`) | Cancel unshipped suborder (`CANCELLATION_PENDING` + refund outbox) |
@@ -96,19 +100,24 @@
 |---|---|---|---|
 | `POST` | `/vendor/applications` | Customer (Non-Vendor) | Submit vendor onboarding application (blocked if user already holds `VENDOR` role or store) |
 | `GET` | `/vendor/applications/me` | Authenticated | Check own application status |
-| `GET / PATCH` | `/vendor/store` | Vendor (Active) | View/update own store profile (verifies quarantine `logo_s3_key`/`banner_s3_key` via `HeadObject` + checksum + magic bytes, promotes to `published/`) |
+| `GET` | `/vendor/store` | Vendor (Active) | View own store profile |
+| `PATCH` | `/vendor/store` | Vendor (Active) | Update own store profile (verifies quarantine `logo_s3_key`/`banner_s3_key` via `HeadObject` + checksum + magic bytes, promotes via `CopyObject` to `published/`, deletes `quarantine/` object) |
 | `POST` | `/vendor/uploads/presign` | Vendor (Active) | Get direct-to-S3 **Presigned POST** policy into `quarantine/{storeId}/{uuid}` (`content-length-range: 1..5242880`, MIME allowlist) |
-| `GET / POST` | `/vendor/products` | Vendor (Active) | List own products / create product |
-| `PATCH / DELETE` | `/vendor/products/:productId` | Vendor (Active + Own) | Edit or archive own product |
+| `GET` | `/vendor/products` | Vendor (Active) | List own products |
+| `POST` | `/vendor/products` | Vendor (Active) | Create new product (`DRAFT`/`ACTIVE`) |
+| `PATCH` | `/vendor/products/:productId` | Vendor (Active + Own) | Edit own product |
+| `DELETE` | `/vendor/products/:productId` | Vendor (Active + Own) | Archive own product |
 | `POST` | `/vendor/products/:productId/images` | Vendor (Active + Own) | Verify `quarantine/` object (`HeadObject` <= 5 MiB, checksum, magic bytes), promote via `CopyObject` to immutable `published/`, delete quarantine, attach `product_images` |
-| `PATCH / DELETE` | `/vendor/products/:productId/images/:imageId` | Vendor (Own) | Reorder / set primary / delete product image |
-| `POST / PATCH` | `/vendor/products/:productId/variants/:variantId?` | Vendor (Own) | Manage variants, SKUs, INR paise prices & tax profile |
+| `PATCH` | `/vendor/products/:productId/images/:imageId` | Vendor (Active + Own) | Reorder or set primary product image |
+| `DELETE` | `/vendor/products/:productId/images/:imageId` | Vendor (Active + Own) | Delete product image |
+| `POST` | `/vendor/products/:productId/variants` | Vendor (Active + Own) | Create variant, SKU, INR paise price & tax profile |
+| `PATCH` | `/vendor/products/:productId/variants/:variantId` | Vendor (Active + Own) | Update variant, SKU, INR paise price & tax profile |
 | `GET` | `/vendor/inventory` | Vendor (Active) | List inventory levels & low-stock flags |
 | `POST` | `/vendor/inventory/:variantId/adjust` | Vendor (Own) | Record stock adjustment + movement reason |
 | `GET` | `/vendor/inventory/:variantId/movements` | Vendor (Own) | View immutable movement history |
-| `GET` | `/vendor/orders` | Vendor (Active) | List incoming `vendor_orders` for own store |
-| `GET` | `/vendor/orders/:voId` | Vendor (Own) | View single `vendor_order` details |
-| `PATCH` | `/vendor/orders/:voId/fulfillment` | Vendor (Own) | Transition `PAID -> PROCESSING -> SHIPPED -> DELIVERED` |
+| `GET` | `/vendor/orders` | Vendor (Active) | List incoming `vendor_orders` for own store (filterable by `fulfillment_status` & `refund_status`) |
+| `GET` | `/vendor/orders/:voId` | Vendor (Own) | View single `vendor_order` details (`fulfillment_status`, `refund_status`, items, tax snapshot) |
+| `PATCH` | `/vendor/orders/:voId/fulfillment` | Vendor (Own) | Transition `fulfillment_status` (`PAID -> PROCESSING -> SHIPPED -> DELIVERED`) |
 | `GET` | `/vendor/analytics` | Vendor (Active) | Store revenue, order counts, top SKUs |
 | `GET` | `/vendor/ledger` | Vendor (Active) | View own `vendor_ledger_entries`, net payable, & simulated settlement history |
 | `GET` | `/vendor/returns` | Vendor (Active) | List RMAs and item-level return statuses for own store |
@@ -123,21 +132,27 @@
 | `GET` | `/admin/vendor-applications` | Admin | List pending/reviewed vendor applications |
 | `POST` | `/admin/vendor-applications/:id/approve` | Admin | Approve application & activate store |
 | `POST` | `/admin/vendor-applications/:id/reject` | Admin | Reject application with reason |
-| `GET / PATCH` | `/admin/vendors/:storeId/status` | Super Admin | Suspend or reactivate vendor store |
-| `GET / POST / PATCH` | `/admin/categories/:id?` | Admin Ops / Super | Manage marketplace categories |
-| `GET / PATCH` | `/admin/products/:productId/moderate` | Admin Ops / Super | Moderate/unpublish policy-violating products |
-| `GET` | `/admin/orders` | Admin Ops / Super | Marketplace-wide order & payment monitoring |
-| `GET` | `/admin/reconciliation` | Admin Ops / Super | List `payment_reconciliation_records` (e.g., late-webhook stock conflicts) |
-| `POST` | `/admin/reconciliation/:id/resolve` | Admin Ops / Super | Resolve reconciliation anomaly (e.g., trigger/record refund) |
+| `GET` | `/admin/vendors/:storeId/status` | Admin Ops / Super | Inspect vendor store status |
+| `PATCH` | `/admin/vendors/:storeId/status` | Super Admin | Suspend or reactivate vendor store |
+| `GET` | `/admin/categories` | Admin Ops / Super | List marketplace categories (incl. inactive) |
+| `POST` | `/admin/categories` | Admin Ops / Super | Create marketplace category |
+| `PATCH` | `/admin/categories/:id` | Admin Ops / Super | Update, reorder, or deactivate category |
+| `GET` | `/admin/products/:productId/moderate` | Admin Ops / Super | Inspect product moderation status |
+| `PATCH` | `/admin/products/:productId/moderate` | Admin Ops / Super | Moderate/unpublish policy-violating product |
+| `GET` | `/admin/orders` | Admin Ops / Super | Marketplace-wide order, `fulfillment_status`, `refund_status` & payment monitoring |
+| `GET` | `/admin/reconciliation` | Admin Ops / Super | List `payment_reconciliation_records` (e.g., late-webhook stock conflicts, expired 24h unknown IDs) |
+| `POST` | `/admin/reconciliation/:id/resolve` | Admin Ops / Super | Resolve reconciliation anomaly (after controlled provider investigation) |
 | `GET` | `/admin/outbox-events` | Admin Ops / Super | List `outbox_events` (filterable by `status=FAILED_PERMANENTLY`) |
-| `POST` | `/admin/outbox-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` outbox event (audit-logged) |
+| `POST` | `/admin/outbox-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` outbox event (`409` if not `FAILED_PERMANENTLY`; audit-logged) |
 | `GET` | `/admin/webhook-events` | Admin Ops / Super | List `webhook_events` (filterable by `processing_status=FAILED_PERMANENTLY`) |
-| `POST` | `/admin/webhook-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` webhook inbox event (audit-logged) |
+| `POST` | `/admin/webhook-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` webhook inbox event (`409 INVALID_WEBHOOK_STATE` if not `FAILED_PERMANENTLY`; `409 PAYLOAD_SCRUBBED` if `payload_scrubbed_at IS NOT NULL`—resolve via Stripe API retrieval + `/reconciliation/:id/resolve`; audit-logged) |
 | `GET` | `/admin/refund-requests` | Admin Ops / Super | List refund requests |
 | `POST` | `/admin/refund-requests/:id/decision` | Admin Ops / Super | Approve (triggers `CREATE_REFUND` outbox) or reject (`review_notes` required) |
 | `GET` | `/admin/ledger` | Admin Ops / Super | Marketplace-wide `vendor_ledger_entries` & simulated settlement controls |
 | `POST` | `/admin/settlements/simulate` | Super Admin | Mark eligible vendor payable as `SETTLED_SIMULATED` (portfolio demo only) |
-| `GET / POST / PATCH` | `/admin/tax-profiles/:id?` | Super Admin | Manage configurable demo GST tax profiles |
+| `GET` | `/admin/tax-profiles` | Super Admin | List configurable demo GST tax profiles |
+| `POST` | `/admin/tax-profiles` | Super Admin | Create configurable demo GST tax profile |
+| `PATCH` | `/admin/tax-profiles/:id` | Super Admin | Update/deactivate configurable demo GST tax profile |
 | `GET` | `/admin/users` | Admin | List marketplace users, roles, and active status |
 | `PATCH` | `/admin/users/:userId/status` | Admin | Activate or deactivate user account (revokes all refresh tokens) |
 | `GET` | `/admin/audit-logs` | Admin | Query immutable administrative audit trail |

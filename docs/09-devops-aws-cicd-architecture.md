@@ -1,8 +1,8 @@
 # DevOps, Windows 10 Dev Environment, AWS & CI/CD Architecture
 
 **Document ID:** `DOC-09`  
-**Phase:** Phase 0.1 — Architecture Correction & Blueprint Refinement  
-**Status:** Refined Blueprint *(No paid AWS infrastructure provisioned in Phase 0.1)*
+**Phase:** Phase 0.2.1 — Final Architecture Closure & Development Readiness  
+**Status:** Closed & Verified Blueprint *(No paid AWS infrastructure provisioned in Phase 0.2.1)*
 
 ---
 
@@ -15,8 +15,18 @@
 - **OneDrive Location Risk:** The repo currently sits inside OneDrive (`Desktop\F! Project\StoreFront`), which causes file-locking conflicts on `node_modules` / `.git`, slow file watchers, and risk of syncing `.env` secrets. **Recommended (pending owner approval):** relocate to `C:\dev\StoreFront` outside OneDrive while preserving `.git`, `master`, and `origin`.
 
 ### Supported Development Workflows
-1. **Docker Desktop (WSL2) — If RAM ≥ 8 GB / Upgraded Host / Linux (Fedora):** Run `docker compose up -d postgres redis` and native `npm run dev`.
-2. **Low-RAM Fallback (On `5.89 GB` Windows 10 Host):** Run **native PostgreSQL 18 + local Redis/Memurai or lightweight WSL2 services** for day-to-day dev while retaining Docker Compose (`postgres:18-alpine`, `redis:7.4-alpine`, `node:24-slim`) in GitHub Actions CI and EC2 production.
+1. **Option A — Windows-Native Dev (Primary for this `5.89 GB` Windows 10 Home Host):** Run Node.js `v24.21.0`, native PostgreSQL `18`, and local/WSL2 Redis (`redis-server` or Memurai) directly, while GitHub Actions Linux CI (`ubuntu-latest`) runs the full Docker Compose integration environment. *Docker Desktop on this 5.89 GB host is NOT a Phase 1 acceptance gate.*
+2. **Option B — Existing Fedora Dual-Boot:** Run native Linux Docker Engine + Compose (`docker compose up -d postgres redis`) without Docker Desktop VM overhead.
+3. **Option C — Separate Supported Host (≥ 8 GB RAM, Windows 11 / Linux):** Full local Docker Desktop / Compose parity.
+
+### Safe OneDrive → `C:\dev\StoreFront` Relocation Procedure (Owner-Executed)
+To eliminate OneDrive file locking on `.git`/`node_modules` and prevent `.env` cloud sync (without modifying `.git`, `master`, or `origin`):
+```powershell
+New-Item -ItemType Directory -Path "C:\dev" -Force
+robocopy "C:\Users\deepa\OneDrive\Desktop\F! Project\StoreFront" "C:\dev\StoreFront" /E /COPYALL /XD node_modules
+Set-Location "C:\dev\StoreFront"
+git status; git branch -vv; git remote -v; git log -n 3 --oneline
+```
 
 ### Prerequisites
 - **Node.js 24 LTS (`Krypton`)** (matching production `node:24-slim` and host `v24.21.0`).
@@ -69,13 +79,13 @@ npm run build
 flowchart TB
     USER["Users / Browsers"] -->|HTTPS 443| ALB_NGINX["EC2 (Nginx Reverse Proxy + TLS)"]
     USER -->|Catalog Images HTTPS| CF["Amazon CloudFront (OAC)"]
-    CF -->|OAC Private Read| S3[("Amazon S3 Private Bucket")]
+    CF -->|OAC Private Read (published/* only)| S3[("Amazon S3 Private Bucket")]
     ALB_NGINX -->|Static Assets| FE["React Production Build"]
     ALB_NGINX -->|/api/v1/* & /webhooks/*| BE["Express Backend Container"]
     BE -->|Private Subnet 5432| RDS[("Amazon RDS PostgreSQL")]
     BE -->|Localhost 6379| REDIS[("Dockerized Redis on EC2")]
     BE -->|IAM Instance Profile| S3
-    USER -->|Presigned PUT Upload| S3
+    USER -->|Presigned POST Upload (quarantine/)| S3
 ```
 
 ### Component Design & Least-Privilege IAM
@@ -91,7 +101,7 @@ flowchart TB
 
 ## 4. Progressive GitHub Actions CI/CD Pipeline
 
-1. **Phase 1 (`ci.yml` on PR & push to `master`):** `npm ci`, `eslint`, `tsc --noEmit`, unit tests, ephemeral Postgres + Redis `node-pg-migrate` + integration/RBAC/concurrency tests, production bundle + Docker build verification.
+1. **Phase 1 (`ci.yml` on PR & push to `master` on `ubuntu-latest`):** Pin `actions/checkout@v6`, `actions/setup-node@v6`, and `aws-actions/configure-aws-credentials@v6` to full 40-character commit SHAs. Execute `npm ci`, `eslint`, `tsc --noEmit`, unit tests, `docker compose -f docker-compose.test.yml` (ephemeral PostgreSQL 18 + Redis 7.4) `node-pg-migrate` + integration/RBAC/concurrency tests, production bundle + `node:24-slim` Docker build verification.
 2. **Early Dev (Staging Prep):** Author Terraform/CloudFormation or deployment scripts, IAM OIDC role policies, Security Group specs, and S3/RDS connectivity configs **without provisioning paid AWS resources**.
 3. **Subsequent Phases (Progressive Staging):** Upon owner authorization, progressively enable S3 + CloudFront OAC (Phase 3), RDS + EC2 staging + OIDC `deploy.yml` (`id-token: write`, SSM `send-command`, zero long-lived AWS keys) as modules mature.
 4. **Final Deployment:** Production Docker validation, real RDS/S3/CloudFront/Stripe test-mode verification, Playwright E2E, and documented rollback/recovery runbook.
