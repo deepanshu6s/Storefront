@@ -37,10 +37,10 @@ Coordinated updates applied across `DOC-00` through `DOC-13` (summarized in Sect
 Updated in [05-database-design.md](05-database-design.md) (§2) to include `CHECKOUT_IDEMPOTENCY_KEYS`, `ORDER_ITEMS ||--|| STOCK_RESERVATIONS`, `REFUND_REQUEST_ITEMS`, and `RETURN_REQUEST_ITEMS`.
 
 ## 8. Constraint Matrix
-Full 14-row **Composite Foreign-Key Matrix** + arithmetic `CHECK` constraints (`orders`, `vendor_orders`, `order_items`, `inventory_movements`, `refunds` `MATCH SIMPLE` guard) + 6 cross-row reconciliation queries documented in [05-database-design.md](05-database-design.md) (§3–§5).
+Full **Composite Foreign-Key Matrix** (expanded to 15 rows in Phase 0.2.1) + arithmetic `CHECK` constraints (`orders`, `vendor_orders`, `order_items`, `inventory_movements`, `refunds` `MATCH SIMPLE` guard) + cross-row reconciliation queries (expanded to 14 invariants in Phase 0.2.1) documented in [05-database-design.md](05-database-design.md) (§3–§5).
 
 ## 9. Definitive Locking Protocol
-Documented in [03-business-rules-and-state-machines.md](03-business-rules-and-state-machines.md) (§2.4):
+Documented in [03-business-rules-and-state-machines.md](03-business-rules-and-state-machines.md) (§2.5):
 - **Existing-Order Mutations:** `orders (id)` $\rightarrow$ `payments (id)` $\rightarrow$ `vendor_orders (id ASC)` $\rightarrow$ `order_items (id ASC)` $\rightarrow$ `inventory (variant_id ASC)` $\rightarrow$ `stock_reservations (variant_id ASC)` $\rightarrow$ `refund/return (id ASC)`.
 - **New-Order Checkout Exception:** Acquires `checkout_idempotency_keys`, locks `inventory (variant_id ASC FOR UPDATE)`, then inserts parent-to-child rows.
 - **Worker Claiming:** Separate short `FOR UPDATE SKIP LOCKED` claim transaction on `outbox_events` / `webhook_events`.
@@ -79,7 +79,7 @@ Direct-to-S3 **Presigned POST** (`@aws-sdk/s3-presigned-post`) into `quarantine/
 - Standardized `202 Accepted` checkout response, `GET /orders/:orderId/payment-session` (`CUSTOMER` + `orders.customer_id === req.user.id`), JSON decimal integer strings for `*_minor`, `BigInt`-safe `en-IN` formatting, `ADMIN_OPS` vs `SUPER_ADMIN` boundaries, `/admin/{outbox,webhook}-events/:id/replay`, `/vendor/returns`, `DOC-04` customer routes matching `DOC-08`, `"currently listed availability estimate"` terminology, `#09A1A1` / `#854D0E` contrast fixes, broadened hero copy, and async/error/empty UI states.
 
 ## 20. Testing Requirements
-Expanded [07-security-and-testing-strategy.md](07-security-and-testing-strategy.md) (§2.2) to numbered mandatory adversarial & edge-case scenarios (unified as `TC-01`–`TC-40` in Phase 0.2.1 `DOC-15`) plus full reproducible `k6`/`autocannon` benchmark protocol (≥ 20% latency reduction gate).
+Expanded [07-security-and-testing-strategy.md](07-security-and-testing-strategy.md) (§2.2) to numbered mandatory adversarial & edge-case scenarios (expanded to `TC-01`–`TC-53` in Phase 0.2.1 closure & final pre-implementation consistency correction) plus full reproducible `k6`/`autocannon` benchmark protocol (≥ 20% latency reduction gate).
 
 ## 21. Remaining Risks & 22. Remaining Owner Decisions
 - **Owner Decisions Required Before Phase 1 / Phase 7:**
@@ -92,7 +92,7 @@ Expanded [07-security-and-testing-strategy.md](07-security-and-testing-strategy.
 
 | Finding | Source Document | Correction | Verification Evidence (Planned Phase Gate) | Status |
 |---|---|---|---|---|
-| Composite FKs & `MATCH SIMPLE` gaps | `DOC-05` | 14-row Composite FK Matrix + `stock_reservations`->`order_items` + `refunds` check | Phase 1/5 `TC-03` (`23503` constraint rejection) | **Design correction complete; awaiting implementation verification** |
+| Composite FKs & `MATCH SIMPLE` gaps | `DOC-05` | Composite FK Matrix (15 rows in Phase 0.2.1) + `stock_reservations`->`order_items` + `refunds` check | Phase 1/5 `TC-03` (`23503` constraint rejection) | **Design correction complete; awaiting implementation verification** |
 | Product slug collision | `DOC-05`, `DOC-06`, `DOC-08` | Global `UNIQUE (LOWER(slug))` + auto-suffix | Phase 3/4 catalog uniqueness & routing tests | **Design correction complete; awaiting implementation verification** |
 | Checkout idempotency scope & conflict | `DOC-05`, `DOC-06` | `checkout_idempotency_keys` `(customer_id, key)` + `request_fingerprint` | Phase 5 `TC-09`, `TC-10`, `TC-11` | **Design correction complete; awaiting implementation verification** |
 | Synchronous webhook & missing inbox states | `DOC-03`, `DOC-05` | 10-step durable inbox (`RECEIVED`..`FAILED_PERMANENTLY`) + lease | Phase 5 `TC-17`, `TC-18`, `TC-19` | **Design correction complete; awaiting implementation verification** |

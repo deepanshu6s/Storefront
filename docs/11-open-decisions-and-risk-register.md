@@ -69,7 +69,7 @@
   - Seller state code (`stores.state_code`) vs. delivery address state code (`shipping_address_snapshot.state_code`) determines demo component split:
     - Same `state_code` $\rightarrow$ Intra-state (`CGST` + `SGST`, deterministic integer split: `cgst = floor(tax / 2)`, `sgst = tax - cgst`).
     - Different `state_code` $\rightarrow$ Inter-state (`IGST`, full rate).
-  - `order_items` and `order_item_tax_components` persist immutable tax snapshots (`taxable_amount_minor`, `tax_classification_code`, `component_type`, `rate_bps`, `tax_amount_minor`, `seller_state`, `delivery_state`) so historical orders never change when `tax_profiles` are edited.
+  - `order_items` and `order_item_tax_components` persist immutable tax snapshots (`taxable_amount_minor`, `tax_classification_code`, `component_type`, `rate_bps`, `tax_amount_minor`, `seller_state_code`, `delivery_state_code`) so historical orders never change when `tax_profiles` are edited.
   - **Explicitly Excluded:** Legally verified GST rate schedules, GSTIN verification, GSTR filing, e-invoicing/IRN, ITC set-off, and statutory tax accounting.
 
 ---
@@ -79,7 +79,7 @@
 | ID | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
 | **R-01** | Deadlocks during multi-item concurrent checkout | Medium | High | Sort `variant_id ASC` before `SELECT ... FOR UPDATE`; keep tx short; retry transient `40P01` deadlock errors |
-| **R-02** | Stripe API response lost or key expires (>24h) after `PaymentIntent` / `Refund` creation | Medium | High | Fenced lease-based outbox (`lease_token`, `claim_version`) + `Idempotency-Key` within 24h. **Beyond 24h (India-safe, no `payment_intents/search`):** known `provider_intent_id` uses `retrievePaymentIntent()`; unknown `provider_intent_id` enters `RECONCILIATION_REQUIRED` + manual Stripe Dashboard check; refunds use `GET /v1/refunds?payment_intent=...` |
+| **R-02** | Stripe API response lost or key expires (>24h) after `PaymentIntent` / `Refund` creation | Medium | High | Fenced lease-based outbox (`lease_token`, `claim_version`) + `Idempotency-Key` within 24h. **Beyond 24h (India-safe, no `payment_intents/search`):** known `provider_intent_id` uses `retrievePaymentIntent()`; unknown `provider_intent_id` enters `RECONCILIATION_REQUIRED` + manual Stripe Dashboard check; uncertain refunds query `GET /v1/refunds?payment_intent=...` (empty list $\neq$ absence) and stay reserved in `RECONCILIATION_REQUIRED` (`UNCERTAIN_RECONCILIATION`) until admin resolution |
 | **R-03** | Late Stripe webhook arrives after 15m reservation expired | Low | High | Lock inventory; if `available >= qty`, re-acquire & commit; if unavailable, record `payment_reconciliation_records` (`STOCK_CONFLICT_AFTER_EXPIRY`) and trigger automatic/admin-reviewed refund |
 | **R-04** | Out-of-order or concurrent duplicate Stripe webhooks | Medium | High | Unique `webhook_events.stripe_event_id`, row-level `FOR UPDATE` on `payments`/`orders`, monotonic state guards, `livemode === false` check in test mode |
 | **R-05** | Redis cache serves stale price, suspended vendor, or deleted image reference | Medium | Medium | Explicit cache invalidation on mutations, short TTL (60–300s) with jitter, server-side checkout price recomputation; public images served via CloudFront OAC (no expiring presigned GET URLs) |

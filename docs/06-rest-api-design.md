@@ -86,13 +86,15 @@
 | `POST` | `/cart/items` | Customer / Vendor | Add variant & quantity to cart |
 | `PATCH` | `/cart/items/:itemId` | Customer / Vendor | Update item quantity |
 | `DELETE` | `/cart/items/:itemId` | Customer / Vendor | Remove item from cart |
-| `POST` | `/checkout` | Customer (incl. Vendor-as-Customer) | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required); **always returns `202 Accepted`** `{ order_id, payment_id, status: 'INITIALIZING', expires_at }` (including idempotent replay) |
+| `POST` | `/checkout` | Customer (incl. Vendor-as-Customer) | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required); **always returns `202 Accepted`** `{ order_id, payment_id, order_status: 'PENDING_PAYMENT', payment_status: 'INITIALIZING', expires_at }` (including idempotent replay) |
 | `GET` | `/orders` | Customer | List customer's own orders |
-| `GET` | `/orders/:orderId` | Customer (`orders.customer_id === req.user.id`) | Full order + vendor suborders (`fulfillment_status` & `refund_status` separated, incl. `EXPIRED` + `REFUND_PENDING`) + demo tax + payment/refund status |
+| `GET` | `/orders/:orderId` | Customer (`orders.customer_id === req.user.id`) | Full order + vendor suborders (`fulfillment_status` & `refund_status` separated, incl. `EXPIRED` + `REFUND_PENDING`/`REFUNDED`) + demo tax + payment/refund/attempt/reconciliation summary (never reports `RECONCILIATION_REQUIRED` or `FAILED` refunds as completed) |
 | `GET` | `/orders/:orderId/payment-session` | Customer (`orders.customer_id === req.user.id`) | Poll/retrieve `payments.status` & `client_secret` via `PaymentProvider.retrievePaymentIntent()`; returns `409 PAYMENT_SESSION_EXPIRED` if order not `PENDING_PAYMENT`, `cancel_requested_at IS NOT NULL`, or reservation expired |
 | `POST` | `/orders/:orderId/retry-payment` | Customer (`orders.customer_id === req.user.id`) | Create replacement PaymentIntent only when `orders.status='PENDING_PAYMENT'`, reservation is active, and prior intent is `CANCELED` |
-| `POST` | `/orders/:orderId/vendor-orders/:voId/cancel` | Customer (`orders.customer_id === req.user.id`) | Cancel unshipped suborder (`CANCELLATION_PENDING` + refund outbox) |
-| `POST` | `/orders/:orderId/vendor-orders/:voId/refund-request` | Customer (`orders.customer_id === req.user.id`) | Request item-level post-shipment/delivery refund (`items: [{ order_item_id, quantity, reason_code }]`, plus `return_requests` if physical return) |
+| `POST` | `/orders/:orderId/cancel` | Customer (`orders.customer_id === req.user.id`) | Cancel unpaid order (`orders.status === 'PENDING_PAYMENT'` -> `CANCELLED`, releases `ACTIVE` reservations, enqueues `CANCEL_PAYMENT_INTENT`; `409` if already paid/expired) |
+| `POST` | `/orders/:orderId/vendor-orders/:voId/cancel` | Customer (`orders.customer_id === req.user.id`) | Pre-shipment cancel (`reason?`): locks `orders -> payments -> vendor_orders FOR UPDATE`, requires `fulfillment_status IN ('PAID', 'PROCESSING') AND refund_status = 'NONE'`; returns `409 SUBORDER_ALREADY_SHIPPED` if shipped first, `409 CANCELLATION_ALREADY_PENDING` if already `CANCELLATION_PENDING`, `409 SUBORDER_EXPIRED`/`SUBORDER_ALREADY_CANCELLED` otherwise; sets `refund_status = 'CANCELLATION_PENDING'`, `vendor_settlements = 'REFUND_HOLD'`, restores `on_hand` once, enqueues `refunds` + outbox |
+| `POST` | `/orders/:orderId/vendor-orders/:voId/refund-request` | Customer (`orders.customer_id === req.user.id`) | Request item-level post-shipment refund (`reason`, `items: [{ order_item_id, quantity, reason_code }]`, `refund_shipping_minor?`, `requires_return?`); requires `fulfillment_status IN ('SHIPPED','DELIVERED')`; returns `409 ACTIVE_REFUND_REQUEST_EXISTS` if `PENDING`/`APPROVED`/`PROCESSING`/`RECONCILIATION_REQUIRED` request exists, or `409 REFUND_QUANTITY_EXCEEDED` / `REFUND_SHIPPING_EXCEEDED` |
+| `POST` | `/orders/:orderId/refund-requests/:requestId/cancel` | Customer (`orders.customer_id === req.user.id`) | Withdraw own `PENDING` refund request (`-> CANCELLED`, reverts `refund_status` & `REFUND_HOLD`; `409 REFUND_REQUEST_NOT_PENDING` if already reviewed) |
 | `GET` | `/orders/:orderId/returns` | Customer (`orders.customer_id === req.user.id`) | List customer's RMAs and item-level return statuses for an order |
 
 ### 2.4 Vendor Operations (`/api/v1/vendor`) — *Vendor Role + Store Ownership Enforced*
@@ -117,11 +119,11 @@
 | `GET` | `/vendor/inventory/:variantId/movements` | Vendor (Own) | View immutable movement history |
 | `GET` | `/vendor/orders` | Vendor (Active) | List incoming `vendor_orders` for own store (filterable by `fulfillment_status` & `refund_status`) |
 | `GET` | `/vendor/orders/:voId` | Vendor (Own) | View single `vendor_order` details (`fulfillment_status`, `refund_status`, items, tax snapshot) |
-| `PATCH` | `/vendor/orders/:voId/fulfillment` | Vendor (Own) | Transition `fulfillment_status` (`PAID -> PROCESSING -> SHIPPED -> DELIVERED`) |
+| `PATCH` | `/vendor/orders/:voId/fulfillment` | Vendor (Own) | Transition `fulfillment_status` (`PAID -> PROCESSING -> SHIPPED [carrier, tracking_number] -> DELIVERED`). Locks `orders -> vendor_orders FOR UPDATE` and strictly requires `refund_status = 'NONE'` for `PROCESSING`/`SHIPPED`: returns `409 CANCELLATION_PENDING` if cancellation won the race (or if pre-ship refund failed/reconciling), `409 SUBORDER_ALREADY_CANCELLED` if `CANCELLED`, `409 SUBORDER_EXPIRED` if `EXPIRED`, `409 INVALID_FULFILLMENT_TRANSITION` otherwise |
 | `GET` | `/vendor/analytics` | Vendor (Active) | Store revenue, order counts, top SKUs |
 | `GET` | `/vendor/ledger` | Vendor (Active) | View own `vendor_ledger_entries`, net payable, & simulated settlement history |
 | `GET` | `/vendor/returns` | Vendor (Active) | List RMAs and item-level return statuses for own store |
-| `POST` | `/vendor/returns/:returnId/decision` | Vendor (Own) | Authorize (`AUTHORIZED`, issues RMA) or reject (`REJECTED`) a `REQUESTED` return |
+| `POST` | `/vendor/returns/:returnId/decision` | Vendor (Own) | Authorize (`AUTHORIZED`, generates/issues `rma_code`) or reject (`REJECTED`) a `REQUESTED` return |
 | `POST` | `/vendor/returns/:returnId/receive` | Vendor (Own) | Mark an `AUTHORIZED` return as physically `RECEIVED` |
 | `POST` | `/vendor/returns/:returnId/inspect` | Vendor (Own) | Record physical return inspection (`INSPECTED_RESTOCKABLE` / `INSPECTED_NON_RESTOCKABLE`) |
 
@@ -139,16 +141,16 @@
 | `PATCH` | `/admin/categories/:id` | Admin Ops / Super | Update, reorder, or deactivate category |
 | `GET` | `/admin/products/:productId/moderate` | Admin Ops / Super | Inspect product moderation status |
 | `PATCH` | `/admin/products/:productId/moderate` | Admin Ops / Super | Moderate/unpublish policy-violating product |
-| `GET` | `/admin/orders` | Admin Ops / Super | Marketplace-wide order, `fulfillment_status`, `refund_status` & payment monitoring |
-| `GET` | `/admin/reconciliation` | Admin Ops / Super | List `payment_reconciliation_records` (e.g., late-webhook stock conflicts, expired 24h unknown IDs) |
-| `POST` | `/admin/reconciliation/:id/resolve` | Admin Ops / Super | Resolve reconciliation anomaly (after controlled provider investigation) |
+| `GET` | `/admin/orders` | Admin Ops / Super | Marketplace-wide order, `fulfillment_status`, `refund_status` (incl. `EXPIRED`, `CANCELLATION_PENDING`) & payment monitoring |
+| `GET` | `/admin/reconciliation` | Admin Ops / Super | List `payment_reconciliation_records` (filterable by `status`, `issue_type`; includes `order_id`, `payment_id`, `refund_id`, `refund_attempt_id`, `outbox_event_id`, `stripe_event_id`, `resolution_outcome`) |
+| `POST` | `/admin/reconciliation/:id/resolve` | Admin Ops / Super | Resolve `OPEN` reconciliation record under Lock Order #13 (`409 RECONCILIATION_ALREADY_RESOLVED` if not `OPEN`). For uncertain refunds (`REFUND_UNCERTAIN_RECONCILIATION`): mode **`REFUND_SUCCEEDED`** requires `provider_refund_id` (`re_...`, `409 DUPLICATE_PROVIDER_REFUND_ID` on collision) + `evidence_notes` and completes refund/aggregates/ledger (`EXPIRED` preserved); mode **`REFUND_NOT_CREATED`** requires `evidence_notes`, moves `refund_attempts -> FAILED`, `refunds -> FAILED`, `refund_requests -> FAILED`, and only then unlocks post-shipment retry/release |
 | `GET` | `/admin/outbox-events` | Admin Ops / Super | List `outbox_events` (filterable by `status=FAILED_PERMANENTLY`) |
-| `POST` | `/admin/outbox-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` outbox event (`409` if not `FAILED_PERMANENTLY`; audit-logged) |
+| `POST` | `/admin/outbox-events/:id/replay` | Admin Ops / Super | Replay non-refund `FAILED_PERMANENTLY` outbox event (`409` if not `FAILED_PERMANENTLY`, `CREATE_REFUND`, or linked to `OPEN` reconciliation—use `/admin/reconciliation/:id/resolve` + `/admin/refunds/:refundId/retry`; audit-logged) |
 | `GET` | `/admin/webhook-events` | Admin Ops / Super | List `webhook_events` (filterable by `processing_status=FAILED_PERMANENTLY`) |
 | `POST` | `/admin/webhook-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` webhook inbox event (`409 INVALID_WEBHOOK_STATE` if not `FAILED_PERMANENTLY`; `409 PAYLOAD_SCRUBBED` if `payload_scrubbed_at IS NOT NULL`—resolve via Stripe API retrieval + `/reconciliation/:id/resolve`; audit-logged) |
-| `GET` | `/admin/refund-requests` | Admin Ops / Super | List refund requests (`refund_requests` + `refunds` + `refund_attempts`) |
-| `POST` | `/admin/refund-requests/:id/decision` | Admin Ops / Super | Approve (creates `refunds` + `refund_attempts #1` + `CREATE_REFUND` outbox) or reject (`review_notes` required) |
-| `POST` | `/admin/refunds/:refundId/retry` | Admin Ops / Super | Admin-authorized retry of `FAILED` logical refund after reconciliation; locks `payments` (cumulative cap), inserts `refund_attempts #N+1` + new `CREATE_REFUND` outbox |
+| `GET` | `/admin/refund-requests` | Admin Ops / Super | List refund requests (`refund_requests` + `refunds` + `refund_attempts` + `payment_reconciliation_records`) |
+| `POST` | `/admin/refund-requests/:id/decision` | Admin Ops / Super | Approve (`decision: 'APPROVE'`, requires physical return `RECEIVED`/inspected or `lost_in_transit_override` + `override_reason`; locks `orders -> payments -> vendor_orders -> order_items`, checks cumulative cap + `RECONCILIATION_REQUIRED` reserves, creates `refunds` + `refund_attempts #1` + `CREATE_REFUND` outbox) or reject (`decision: 'REJECT'`, `review_notes` required) |
+| `POST` | `/admin/refunds/:refundId/retry` | Admin Ops / Super | Returns `202 Accepted` `{ refund_id, refund_attempt_id, attempt_number, status: 'PENDING' }`. Retries `FAILED` logical refund **only** when zero `OPEN` reconciliation / `UNCERTAIN_RECONCILIATION` / `RECONCILIATION_REQUIRED` exists (`409 UNRESOLVED_RECONCILIATION_EXISTS` / `409 REFUND_NOT_RETRYABLE`); locks full aggregate, blocks `409 ACTIVE_REFUND_REQUEST_EXISTS` if newer request exists, re-verifies `Remaining Refundable Qty` + shipping + suborder total + cumulative `payments.amount_minor` cap, restores `REFUND_PENDING` (or keeps `CANCELLATION_PENDING`/`EXPIRED + REFUND_PENDING`) + `REFUND_HOLD`, and inserts `refund_attempts #N+1` + new `CREATE_REFUND` outbox |
 | `GET` | `/admin/ledger` | Admin Ops / Super | Marketplace-wide `vendor_ledger_entries` & simulated settlement controls |
 | `POST` | `/admin/settlements/simulate` | Super Admin | Mark eligible vendor payable as `SETTLED_SIMULATED` (portfolio demo only) |
 | `GET` | `/admin/tax-profiles` | Super Admin | List configurable demo GST tax profiles |
@@ -162,6 +164,6 @@
 ### 2.6 Webhooks & Health
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/api/v1/webhooks/stripe` | Stripe Signature | Raw-body verified, idempotent payment & refund sync |
+| `POST` | `/api/v1/webhooks/stripe` | Stripe Signature | Raw-body verified (`400` on invalid `Stripe-Signature` or unexpected `livemode`), idempotent payment (`payment_intent.succeeded`/`payment_failed`/`canceled`) & refund (`charge.refunded`, `refund.created`/`updated`/`failed` matched by `provider_refund_id` or `metadata.refund_attempt_id`, auto-closing `UNCERTAIN_RECONCILIATION` / `OPEN` reconciliation on confirmed success) sync (`200 OK` after inbox commit) |
 | `GET` | `/health/live` | Public | Process liveness check (`200 OK`) |
 | `GET` | `/health/ready` | Public | Critical PostgreSQL readiness (`503` if down); Redis reported as optional (`degraded` if down) |
