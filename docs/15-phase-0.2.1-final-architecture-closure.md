@@ -2,8 +2,8 @@
 
 **Document ID:** `DOC-15`  
 **Phase:** Phase 0.2.1 — Final Architecture Closure and Development Readiness  
-**Baseline Commit:** `9ea8205` (`docs: complete Phase 0.2 technical integrity review`)  
-**Status:** Design Closure Complete — Awaiting Owner Review for Phase 1 Entry (`2026-12-15`)  
+**Baseline Commit:** `378c2af` (remediating `9ea8205`)  
+**Status:** Design Closure Complete (incl. Final Review Remediation) — Awaiting Owner Review for Phase 1 Entry (`2026-12-15`)  
 **Disclaimer:** This document records **documentation and design-level closure only**. No application source files, migrations, packages, Dockerfiles, or AWS resources were created or executed in Phase 0.2.1.
 
 ---
@@ -21,7 +21,7 @@ Bounded closure milestone resolving remaining architectural defects found in the
 Official Stripe documentation (`https://docs.stripe.com/api/payment_intents/search`) explicitly states: **"Search functionality is not available to merchants in India"** and warns that search indexing is eventually consistent. All `payment_intents/search` dependencies have been removed from `DOC-03`, `DOC-07`, `DOC-11`, `DOC-12`, and `DOC-14`.
 
 ## 4. Revised Payment Recovery
-- **Situation A (Within 24h):** Retry with identical `Idempotency-Key` (`pi_create:{payment_id}` / `refund:req:{id}`) and identical parameters.
+- **Situation A (Within 24h):** Retry with identical `Idempotency-Key` (`pi_create:{payment_id}` / `refund:{refund_id}:attempt:{N}`) and identical parameters.
 - **Situation B (Beyond 24h, known `provider_intent_id`):** Retrieve directly via `PaymentProvider.retrievePaymentIntent()`.
 - **Situation C (Beyond 24h, unknown `provider_intent_id`):** Transition to `RECONCILIATION_REQUIRED` / `FAILED_PERMANENTLY`, preserve internal `payment_id`, timestamp, and intended `metadata`, prevent blind duplicate creation, and require controlled provider investigation (`GET /v1/payment_intents` bounded `created` list as supplementary diagnostic evidence only + manual Stripe Dashboard check).
 - **Refunds:** Within 24h retry with same key; beyond 24h query `GET /v1/refunds?payment_intent={provider_intent_id}` matching `metadata.refund_id` before any manual retry.
@@ -60,7 +60,7 @@ Verified `2026-12-15` in [12-technical-research-references.md](12-technical-rese
 Split 11 combined rows in [06-rest-api-design.md](06-rest-api-design.md) into 27 individual endpoints, added `409 PAYLOAD_SCRUBBED` on webhook replay, exposed separated `fulfillment_status` & `refund_status`, aligned `DOC-04`/`DOC-09`/`DOC-10` to Presigned POST (`quarantine/` $\rightarrow$ `published/`), and unified `202 Accepted` across `DOC-03`, `DOC-06`, `DOC-07`, `DOC-08`, and `DOC-10`.
 
 ## 16. Final Test Matrix Count and IDs
-Unified [07-security-and-testing-strategy.md](07-security-and-testing-strategy.md) (§2.2) into **36 deduplicated, numbered scenarios (`TC-01`–`TC-36`)** with 6-part specifications (initial state/action, HTTP/worker outcome, DB state & absent side effects, pass criteria).
+Unified [07-security-and-testing-strategy.md](07-security-and-testing-strategy.md) (§2.2) into **40 deduplicated, numbered scenarios (`TC-01`–`TC-40`)** with 6-part specifications (initial state/action, HTTP/worker outcome, DB state & absent side effects, pass criteria). All tests remain planned for Phases 1–7.
 
 ## 17. Remaining Risks & 18. Owner Decisions
 - **Owner Decisions Pending:** (1) Relocate local repo from OneDrive to `C:\dev\StoreFront` and select Option A/B/C for local DB/Redis; (2) Authorize paid AWS provisioning before staging/Phase 7; (3) Supply Stripe test keys (or use `MockPaymentAdapter` locally) and confirm illustrative `PLATFORM_COMMISSION` bps rate in Phase 6.
@@ -76,8 +76,21 @@ Unified [07-security-and-testing-strategy.md](07-security-and-testing-strategy.m
 | **CF-04** | `EXPIRED` reservation recovery lacked atomic spec | `DOC-03`, `DOC-05`, `DOC-07` | Defined `EXPIRED -> COMMITTED` all-or-nothing recovery (`on_hand` only) | `TC-21`, `TC-22` (Phase 5) | **Design correction complete; awaiting implementation verification** |
 | **CF-05** | Workers lacked `lease_token` / `claim_version` fencing | `DOC-03`, `DOC-05`, `DOC-07` | Added `lease_token`, `claim_version`, 0-row rollback enforcement | `TC-14`, `TC-17` (Phase 5) | **Design correction complete; awaiting implementation verification** |
 | **CF-06** | `ROLLBACK` erased `FAILED` checkout idempotency | `DOC-03`, `DOC-05`, `DOC-07` | 3-tx idempotency flow + composite `(order_id, customer_id)` FK | `TC-09`, `TC-10`, `TC-11` (Phase 5) | **Design correction complete; awaiting implementation verification** |
-| **CF-07** | Lock protocol & ledger/movement gaps | `DOC-03`, `DOC-05`, `DOC-07` | 13-tx root-first lock order, `on_hand` sign rules, 12 SQL checks | `TC-20`–`TC-26`, `TC-35` (Phase 5/6) | **Design correction complete; awaiting implementation verification** |
-| **CF-08** | Windows 10 5.89 GB RAM / Vite 6 / Actions v4 / PUT drift | `DOC-00`–`DOC-12`, `DOC-14` | Options A/B/C, OneDrive guide, Vite `8.4.3`, `stripe` `23.3.0`, Actions `v6`, Presigned POST, `202` | Owner decision + `TC-07` (Phase 1 CI) | **Design correction complete; owner decision pending on host** |
+| **CF-07** | Lock protocol & ledger/movement gaps | `DOC-03`, `DOC-05`, `DOC-07` | 13-tx root-first lock order, `on_hand` sign rules, 14 SQL checks | `TC-20`–`TC-26`, `TC-35`, `TC-39` (Phase 5/6) | **Design correction complete; awaiting implementation verification** |
+| **CF-08** | Windows 10 5.89 GB RAM / Vite 6 / Actions v4 / PUT drift | `DOC-00`–`DOC-12`, `DOC-14` | Options A/B/C separated commands, OneDrive guide, Vite `8.4.3`, `stripe` `23.3.0`, Actions `v6`, Presigned POST, exclusive `202` | Owner decision + `TC-07`, `TC-08` (Phase 1 CI) | **Design correction complete; owner decision pending on host** |
+| **CF-09** | `(EXPIRED, REFUND_PENDING)` rejected by `vendor_orders` `CHECK` | `DOC-03`, `DOC-05`, `DOC-06`, `DOC-07` | Refined `CHECK` allowing `(EXPIRED, NONE/REFUND_PENDING/REFUNDED)` while blocking invalid pairs | `TC-22`, `TC-37` (Phase 1/5) | **Design correction complete; awaiting implementation verification** |
+| **CF-10** | `FAILED -> APPROVED` refund retry blocked by `UNIQUE (refund_request_id)` | `DOC-03`, `DOC-05`, `DOC-06`, `DOC-07`, `DOC-10` | Added `refund_attempts` history entity + per-attempt idempotency keys + 5-case retry policy | `TC-33`, `TC-38` (Phase 6) | **Design correction complete; awaiting implementation verification** |
+| **CF-11** | `vendor_settlements` prematurely `REVERSED` on refund approval | `DOC-03`, `DOC-05`, `DOC-07`, `DOC-10` | Added `REFUND_HOLD`; `REVERSED` only after confirmed full `SUCCEEDED` refund; partial/failed returns to `ELIGIBLE` | `TC-35`, `TC-39` (Phase 6) | **Design correction complete; awaiting implementation verification** |
+| **CF-12** | `CREATE_PAYMENT_INTENT` vs `CANCEL_PAYMENT_INTENT` race on `NULL` ID | `DOC-03`, `DOC-05`, `DOC-06`, `DOC-07`, `DOC-10` | Added `payments.cancel_requested_at`, post-Stripe lock check + re-arm `CANCEL`, `/payment-session` expiration guard | `TC-12`, `TC-40` (Phase 5) | **Design correction complete; awaiting implementation verification** |
 
 ## 20. Phase 1 Readiness Acceptance Criteria
-All 10 Phase 1 Entry Gate criteria are satisfied at the architecture/documentation level. Implementation begins only after the owner reviews this closure and approves local repository relocation (`C:\dev\StoreFront`) and local DB/Redis option (Option A/B/C).
+All 10 Phase 1 Entry Gate criteria are satisfied at the architecture/documentation level. Implementation begins only after the owner reviews this closure and approves local repository relocation (`C:\dev\StoreFront`) and local DB/Redis option (Option A primary vs B/C).
+
+## 21. Final Phase 0.2.1 Review Remediation Record
+Resolved the six post-`378c2af` independent review findings across `DOC-03`, `DOC-05`, `DOC-06`, `DOC-07`, `DOC-09`, `DOC-10`, `DOC-14`, and `DOC-15`:
+1. **`vendor_orders` `(EXPIRED, REFUND_PENDING)` constraint contradiction** (`CF-09`).
+2. **`refund_attempts` multi-attempt refund retry architecture** (`CF-10`).
+3. **`vendor_settlements` `REFUND_HOLD` & confirmed-only reversal** (`CF-11`).
+4. **`CREATE_PAYMENT_INTENT` vs `CANCEL_PAYMENT_INTENT` race coordination** (`CF-12`).
+5. **Exclusive `202 Accepted` checkout API contract** (removed optional `201` fast path across `DOC-03`, `DOC-05`, `DOC-06`, `DOC-07`, `DOC-10`, `DOC-14`, `DOC-15`).
+6. **Separated Windows/Linux host command blocks in `DOC-09`** (Option A Windows-native primary, Option B Fedora Docker, Option C ≥ 8 GB machine).

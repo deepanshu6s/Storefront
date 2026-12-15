@@ -34,7 +34,10 @@ git status; git branch -vv; git remote -v; git log -n 3 --oneline
 - **Git for Windows** + **GitHub** (`master` branch).
 - **Cross-platform npm scripts:** Root/workspace `package.json` scripts avoid POSIX-only shell syntax (`rm -rf`, `&&`, inline `NODE_ENV=...` in PowerShell 5.1) by using `cross-env` and Node scripts; `.gitattributes` enforces `eol=lf` on `Dockerfile*`, `*.sh`, and `*.sql`.
 
-### Standard Windows PowerShell Commands
+### Development Commands by Host Option
+
+#### Option A: Windows-Native Development *(Primary Project Implementation Workflow on `5.89 GB` Windows 10 Home)*
+*Uses native PostgreSQL 18, a local/WSL2 Redis-compatible service, and native Node.js `v24.21.0` dev servers; Docker integration tests run in GitHub Actions Linux CI.*
 ```powershell
 # 1. Check repository & branch status
 git status
@@ -42,17 +45,41 @@ git status
 # 2. Install workspace dependencies
 npm ci
 
-# 3. Start local Docker services (PostgreSQL 18 + Redis 7.4) & dev servers
-docker compose up -d postgres redis
+# 3. Verify native PostgreSQL 18 & local/WSL2 Redis services are running, then start dev servers
+# (e.g., Get-Service postgresql* ; wsl redis-cli ping)
 npm run dev
 
-# 4. Run database migrations (node-pg-migrate)
+# 4. Run database migrations (node-pg-migrate against native PG 18)
 npm run migrate:up --workspace=server
 
 # 5. Run unit, integration, and concurrency tests
 npm test
 
 # 6. Build frontend and backend TypeScript bundles
+npm run build
+```
+
+#### Option B: Fedora Dual-Boot Development *(Alternative — Native Linux Docker Engine)*
+*Runs PostgreSQL 18 and Redis 7.4 containers via native Docker Engine + Docker Compose without Docker Desktop VM overhead.*
+```bash
+git status
+npm ci
+docker compose up -d postgres redis
+npm run migrate:up --workspace=server
+npm run dev
+npm test
+npm run build
+```
+
+#### Option C: Separate Supported Development Machine *(Alternative — ≥ 8 GB RAM Windows 11 / Linux)*
+*Full local Docker Desktop / Compose environment.*
+```powershell
+git status
+npm ci
+docker compose up -d postgres redis
+npm run migrate:up --workspace=server
+npm run dev
+npm test
 npm run build
 ```
 

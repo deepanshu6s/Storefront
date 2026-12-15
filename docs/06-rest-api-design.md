@@ -86,10 +86,10 @@
 | `POST` | `/cart/items` | Customer / Vendor | Add variant & quantity to cart |
 | `PATCH` | `/cart/items/:itemId` | Customer / Vendor | Update item quantity |
 | `DELETE` | `/cart/items/:itemId` | Customer / Vendor | Remove item from cart |
-| `POST` | `/checkout` | Customer (incl. Vendor-as-Customer) | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required); returns **`202 Accepted`** `{ order_id, payment_id, status: 'INITIALIZING', expires_at }` *(or `201` if fast-path completes)* |
+| `POST` | `/checkout` | Customer (incl. Vendor-as-Customer) | Atomic stock reservation + Order + Tax Snapshot + Outbox (`Idempotency-Key` required); **always returns `202 Accepted`** `{ order_id, payment_id, status: 'INITIALIZING', expires_at }` (including idempotent replay) |
 | `GET` | `/orders` | Customer | List customer's own orders |
-| `GET` | `/orders/:orderId` | Customer (`orders.customer_id === req.user.id`) | Full order + vendor suborders (`fulfillment_status` & `refund_status` separated) + demo tax breakdown + payment/refund status |
-| `GET` | `/orders/:orderId/payment-session` | Customer (`orders.customer_id === req.user.id`) | Poll/retrieve `payments.status` & `client_secret` (fetched via `PaymentProvider.retrievePaymentIntent()`, never stored in DB) |
+| `GET` | `/orders/:orderId` | Customer (`orders.customer_id === req.user.id`) | Full order + vendor suborders (`fulfillment_status` & `refund_status` separated, incl. `EXPIRED` + `REFUND_PENDING`) + demo tax + payment/refund status |
+| `GET` | `/orders/:orderId/payment-session` | Customer (`orders.customer_id === req.user.id`) | Poll/retrieve `payments.status` & `client_secret` via `PaymentProvider.retrievePaymentIntent()`; returns `409 PAYMENT_SESSION_EXPIRED` if order not `PENDING_PAYMENT`, `cancel_requested_at IS NOT NULL`, or reservation expired |
 | `POST` | `/orders/:orderId/retry-payment` | Customer (`orders.customer_id === req.user.id`) | Create replacement PaymentIntent only when `orders.status='PENDING_PAYMENT'`, reservation is active, and prior intent is `CANCELED` |
 | `POST` | `/orders/:orderId/vendor-orders/:voId/cancel` | Customer (`orders.customer_id === req.user.id`) | Cancel unshipped suborder (`CANCELLATION_PENDING` + refund outbox) |
 | `POST` | `/orders/:orderId/vendor-orders/:voId/refund-request` | Customer (`orders.customer_id === req.user.id`) | Request item-level post-shipment/delivery refund (`items: [{ order_item_id, quantity, reason_code }]`, plus `return_requests` if physical return) |
@@ -146,8 +146,9 @@
 | `POST` | `/admin/outbox-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` outbox event (`409` if not `FAILED_PERMANENTLY`; audit-logged) |
 | `GET` | `/admin/webhook-events` | Admin Ops / Super | List `webhook_events` (filterable by `processing_status=FAILED_PERMANENTLY`) |
 | `POST` | `/admin/webhook-events/:id/replay` | Admin Ops / Super | Replay `FAILED_PERMANENTLY` webhook inbox event (`409 INVALID_WEBHOOK_STATE` if not `FAILED_PERMANENTLY`; `409 PAYLOAD_SCRUBBED` if `payload_scrubbed_at IS NOT NULL`—resolve via Stripe API retrieval + `/reconciliation/:id/resolve`; audit-logged) |
-| `GET` | `/admin/refund-requests` | Admin Ops / Super | List refund requests |
-| `POST` | `/admin/refund-requests/:id/decision` | Admin Ops / Super | Approve (triggers `CREATE_REFUND` outbox) or reject (`review_notes` required) |
+| `GET` | `/admin/refund-requests` | Admin Ops / Super | List refund requests (`refund_requests` + `refunds` + `refund_attempts`) |
+| `POST` | `/admin/refund-requests/:id/decision` | Admin Ops / Super | Approve (creates `refunds` + `refund_attempts #1` + `CREATE_REFUND` outbox) or reject (`review_notes` required) |
+| `POST` | `/admin/refunds/:refundId/retry` | Admin Ops / Super | Admin-authorized retry of `FAILED` logical refund after reconciliation; locks `payments` (cumulative cap), inserts `refund_attempts #N+1` + new `CREATE_REFUND` outbox |
 | `GET` | `/admin/ledger` | Admin Ops / Super | Marketplace-wide `vendor_ledger_entries` & simulated settlement controls |
 | `POST` | `/admin/settlements/simulate` | Super Admin | Mark eligible vendor payable as `SETTLED_SIMULATED` (portfolio demo only) |
 | `GET` | `/admin/tax-profiles` | Super Admin | List configurable demo GST tax profiles |
