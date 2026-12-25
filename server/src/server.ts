@@ -7,6 +7,11 @@ import { closeRedisSafely, createRedisClient } from './config/redis.js';
 async function main(): Promise<void> {
   const config = getConfig();
   const logger = createLogger(config.logLevel, 'storefront-api');
+  if (config.ephemeralAuthSecrets) {
+    logger.warn(
+      'JWT_ACCESS_SECRET or CSRF_SECRET not set; using ephemeral per-process dev/test secrets (sessions reset on restart)',
+    );
+  }
   const pool = createApiDbPool(config, (err) => {
     logger.error({ err: { name: err.name, message: err.message } }, 'Idle PostgreSQL client error');
   });
