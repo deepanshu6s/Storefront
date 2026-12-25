@@ -30,7 +30,7 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 ## 3. Functional Requirements
 
 ### 3.1 Customer Functionality (`FR-CUST`)
-- **FR-CUST-01:** Register, log in, log out (including when the short-lived access JWT has expired, using valid refresh cookie + CSRF + `Origin` per `OD-12`), and manage profile details (name, email, password hashed via `node:crypto` async `scrypt` per `OD-09`).
+- **FR-CUST-01:** Register, log in, log out (including when the short-lived access JWT has expired, using valid refresh cookie + CSRF + `Origin` per `OD-12`), and manage profile details (name, email, single-factor password policy per NIST SP 800-63B-4 & `OD-09`: min 15 Unicode code points post-NFC, max 512 UTF-8 bytes, local blocklist, no composition rules, no silent truncation/trimming, `node:crypto` async `scrypt`).
 - **FR-CUST-02:** Browse marketplace homepage, curated collections, categories, and individual vendor store pages.
 - **FR-CUST-03:** Search products by keyword; filter by category, price range, vendor, availability; sort by relevance, price, newest.
 - **FR-CUST-04:** View product detail page showing vendor attribution, variants (e.g., size/color/option), SKU, INR pricing, currently listed stock availability estimate (with confirmed availability enforced atomically at checkout), and CloudFront OAC / S3-hosted images.

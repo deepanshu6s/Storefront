@@ -127,3 +127,14 @@ Following Phase 1 completion (`0a66bc0`) and the read-only Phase 2 pre-implement
 - **`OD-13`:** Non-provisioning Phase 2 AWS staging preparation (JSON/YAML/MD templates only; no Terraform, no paid resources).
 
 *Status: Phase 2 decision lock and documentation alignment complete; Phase 2 application implementation has **not** started.*
+
+## 24. Phase 2 Final Security Design Review Addendum (`662662e` Baseline — `2026-12-25`)
+Following the Phase 2 decision lock (`662662e`), six security-design refinements were incorporated across `DOC-01`–`DOC-07`, `DOC-09`–`DOC-12`, and `DOC-15` (preserving §23 and earlier history intact):
+1. **Password Policy (`OD-09`, NIST SP 800-63B-4):** Raised minimum from 8 chars to **15 Unicode code points** (no MFA in Phase 2), required identical **Unicode NFC normalization** on register/login/change, max 512 UTF-8 bytes, local versioned blocklist (no external checks), no composition rules, no silent truncation/trimming, plus strict stored-hash parsing & parameter allowlist pre-`scrypt`.
+2. **3-Identity DB Role Separation (`OD-10`, `R-12`):** `storefront_owner` (`NOLOGIN`), `migrator` (`MIGRATION_DATABASE_URL`, never in API/worker), and `app_user` (`DATABASE_URL`, `NOINHERIT`, non-owner) required across local Compose, integration tests, CI, staging, and prod.
+3. **`audit_logs` `TRUNCATE`/Privilege Hardening (`OD-10`):** Explicitly denied `UPDATE`, `DELETE`, **`TRUNCATE`**, **`TRIGGER`**, DDL, and `SET ROLE` for `app_user`; required tests connected **as actual `app_user`** (not superuser); stated owner/superuser threat-model boundary.
+4. **Cross-Tab Refresh Fallback (`OD-12`, `R-11`):** Replaced `BroadcastChannel`-only fallback with **IndexedDB transactional lock/lease** (coordination metadata only, zero tokens; `BroadcastChannel` notifications only, never carrying bearer tokens); tabs serialize `POST /auth/refresh` against the latest shared `HttpOnly` cookie and keep each JWT in their own memory.
+5. **Migration Preflight & PG 18 Verification (`OD-10`):** Added 6 mandatory read-only preflight queries before M2 constraints/indexes (never silently rewriting data), safe non-destructive `down`, and verified PG 18 `ON DELETE SET NULL (replaced_by_token_id)` column-scoped composite FK syntax.
+6. **`SUPER_ADMIN` Bootstrap Attribution (`OD-11`, `R-13`):** Identified that Phase 1 `audit_logs` lacks structured operator/authorizer/reason fields; documented the additive M5 schema prerequisite (`actor_type`, `operator_identifier`, `authorized_by`, `reason`) and expected-count guard.
+
+*Status: Phase 2 **Planned — Not Yet Started**; security design review complete and documentation aligned.*

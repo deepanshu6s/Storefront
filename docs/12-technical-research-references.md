@@ -124,14 +124,22 @@ All research was conducted against official documentation during Phase 0. No fin
   - Central Board of Indirect Taxes and Customs (CBIC): `https://www.cbic.gov.in/`
 
 ### 1.10 Password Hashing (`node:crypto` Async `scrypt`) & Browser Lock Coordination (`OD-09`, `OD-12`)
-- **Password Storage Research (`OWASP` + `Node.js 24`):**
+- **Password Storage Research (`NIST SP 800-63B-4` + `OWASP` + `Node.js 24`):**
+  - Because Phase 2 does **not** implement MFA, **NIST SP 800-63B-4** requires single-factor memorized secrets (passwords) to be at least **15 Unicode code points** (counted after Unicode **NFC** normalization, accepting spaces and Unicode, without arbitrary composition rules, and checked against a local blocklist of common/compromised passwords — never sent externally).
   - OWASP recommends Argon2id as primary choice and lists **`scrypt`** as an approved memory-hard alternative with equivalent-tier trade-offs (`N=2^17, r=8, p=1` ~128 MiB down to **`N=2^14 (16384), r=8, p=5`** ~16 MiB baseline).
   - Node.js 24 built-in `node:crypto.scrypt()` executes asynchronously on the libuv threadpool (default `UV_THREADPOOL_SIZE = 4`), requires zero external packages or native C/C++ build toolchains in `node:24-slim` (unlike native `argon2`/`bcrypt`), and avoids `bcryptjs`'s silent 72-byte UTF-8 truncation and pure-JS main-thread overhead.
   - **Explicit Memory Guard (verified on Node `v24.20.0`):** `N=16384, r=8, p=5, keylen=64` succeeds with explicit `maxmem = 32 * 1024 * 1024` (32 MiB; ~211 ms single hash on the ~5.7 GiB dev host) and throws `ERR_CRYPTO_INVALID_SCRYPT_PARAMS` at `maxmem = 16 MiB` due to OpenSSL working-memory overhead above `128 * N * r`.
-  - **Honest Trade-Off:** This lower-memory `scrypt` profile is **not** claimed stronger than Argon2id; realistic concurrency/memory benchmarking is required before production release (`OD-09`, `R-10`).
-- **Cross-Tab Coordination Research (`Web Locks API`):**
-  - Standard browser Web Locks (`navigator.locks.request`) serialize asynchronous refresh calls across tabs of the same origin without storing tokens in `localStorage`/`sessionStorage`, avoiding false refresh-token reuse lockouts while keeping server-side `family_id` reuse detection strict (`OD-12`).
+  - **Honest Trade-Off:** This lower-memory `scrypt` profile is **not** claimed stronger than Argon2id; strict hash-parameter allowlisting + realistic concurrency/memory benchmarking are required before production release (`OD-09`, `R-10`).
+- **Cross-Tab Coordination Research (`Web Locks API` + `IndexedDB` Fallback):**
+  - Standard browser Web Locks (`navigator.locks.request`) serialize asynchronous refresh calls across tabs of the same origin without storing tokens in `localStorage`/`sessionStorage`/`IndexedDB`. **`BroadcastChannel` alone is NOT a mutual-exclusion lock**; when Web Locks is unavailable, use an **IndexedDB transactional lock/lease** (coordination metadata only, zero tokens) and reserve `BroadcastChannel` for wake/invalidation notifications only (`OD-12`).
+- **PostgreSQL 18 Privileges & Column-Scoped `SET NULL` (Verified):**
+  - PostgreSQL 18 `CREATE TABLE` supports `ON DELETE SET NULL (column_name [, ...])` for composite foreign keys where only the listed nullable column(s) are set to `NULL` (`ON UPDATE` does not support column lists).
+  - PostgreSQL 18 `GRANT`/`REVOKE` treats `TRUNCATE` and `TRIGGER` as distinct privileges separate from `UPDATE`/`DELETE`; `BEFORE UPDATE OR DELETE` row triggers do **not** fire on `TRUNCATE`.
 - **References:**
+  - NIST SP 800-63B-4 (Digital Identity Guidelines — Memorized Secrets): `https://pages.nist.gov/800-63-4/sp800-63b.html`
   - OWASP Password Storage Cheat Sheet: `https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html`
   - Node.js v24 Crypto API (`crypto.scrypt`, `crypto.timingSafeEqual`): `https://nodejs.org/docs/latest-v24.x/api/crypto.html`
+  - PostgreSQL 18 `CREATE TABLE` (`ON DELETE SET NULL (col)`): `https://www.postgresql.org/docs/18/sql-createtable.html`
+  - PostgreSQL 18 `GRANT` (`TRUNCATE`, `TRIGGER`): `https://www.postgresql.org/docs/18/sql-grant.html`
   - MDN Web Locks API: `https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API`
+  - MDN IndexedDB API: `https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API`

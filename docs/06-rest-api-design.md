@@ -57,13 +57,13 @@
 ### 2.1 Auth & Profile (`/api/v1/auth`, `/api/v1/me`)
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/auth/register` | Public | Register customer account (`z.strictObject` rejects role/store fields; `CUSTOMER` only; password ≥ 8 chars, ≤ 512 UTF-8 bytes, no silent truncation per `OD-09`) |
-| `POST` | `/auth/login` | Public | Authenticate & issue in-memory JWT + `HttpOnly` refresh cookie + CSRF cookie (dummy-hash verify on unknown email) |
+| `POST` | `/auth/register` | Public | Register customer account (`z.strictObject` rejects role/store fields; `CUSTOMER` only; NIST SP 800-63B-4 password policy per `OD-09`: NFC-normalized, min 15 Unicode code points, max 512 UTF-8 bytes, local blocklist, no composition rules, no silent truncation/trimming) |
+| `POST` | `/auth/login` | Public | Authenticate (same NFC normalization + strict hash-param allowlist + dummy-hash verify on unknown email) & issue in-memory JWT + `HttpOnly` refresh cookie + CSRF cookie |
 | `POST` | `/auth/logout` | Refresh Cookie + CSRF + `Origin` | **Works even when the 15m access JWT is expired (`OD-12`).** Revokes current `family_id` transactionally, clears auth & CSRF cookies with matching attributes; idempotent & non-leaking if cookie absent/expired/revoked |
 | `POST` | `/auth/logout-all` | Authenticated + CSRF + `Origin` | Revoke all active sessions/refresh tokens for user & clear cookies |
-| `POST` | `/auth/refresh` | Refresh Cookie + CSRF + `Origin` | Rotate refresh token & issue new access token; reuse commits full `family_id` revocation + `audit_logs` before `401` (SPA coordinates tabs via Web Locks per `OD-12`) |
+| `POST` | `/auth/refresh` | Refresh Cookie + CSRF + `Origin` | Rotate refresh token & issue new access token; reuse commits full `family_id` revocation + `audit_logs` before `401` (SPA serializes via Web Locks / IndexedDB lease fallback using latest shared `HttpOnly` cookie, no broadcast tokens per `OD-12`) |
 | `GET` | `/me` | Authenticated | Get current user profile & live `roles[]` |
-| `PATCH` | `/me` | Authenticated | Update profile name/password (password change requires `currentPassword` & revokes active refresh families) |
+| `PATCH` | `/me` | Authenticated | Update profile name/password (password change applies identical `OD-09` policy, requires `currentPassword`, & revokes active refresh families) |
 | `GET` | `/me/sessions` | Authenticated | List active sessions for current user |
 | `DELETE` | `/me/sessions/:sessionId` | Authenticated | Revoke a specific device session |
 | `GET` | `/me/addresses` | Customer / Vendor | List saved Indian delivery addresses |
