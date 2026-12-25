@@ -1,0 +1,87 @@
+# StoreFront — Low-Resource Local Development Infrastructure
+# Services: PostgreSQL 18 (source of truth) + Redis 7.4 (disposable cache-only)
+# Target host: Fedora 44 x86_64 (~5.7 GiB total RAM, ~1.8-2.1 GiB available)
+#
+# Combined memory caps: 512m (postgres) + 256m (redis) = 768m max
+# Bindings: 127.0.0.1 only (zero public network exposure)
+#
+# Quick start:
+#   cp .env.example .env   # then set POSTGRES_PASSWORD in .env
+#   docker compose up -d
+#   docker compose ps
+
+name: storefront
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    stop_grace_period: 30s
+    shm_size: 128m
+    mem_limit: 512m
+    mem_reservation: 256m
+    cpus: "1.0"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-storefront}
+      POSTGRES_USER: ${POSTGRES_USER:-storefront}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting postgres}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # PostgreSQL 18+ official image mounts /var/lib/postgresql (PGDATA defaults to /var/lib/postgresql/18/docker)
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - storefront_dev
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    stop_grace_period: 10s
+    mem_limit: 256m
+    mem_reservation: 64m
+    cpus: "0.5"
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - "${REDIS_MAXMEMORY:-128mb}"
+      - --maxmemory-policy
+      - "allkeys-lru"
+      - --tcp-keepalive
+      - "60"
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - storefront_dev
+
+volumes:
+  postgres_data:
+
+networks:
+  storefront_dev:
+    driver: bridge
