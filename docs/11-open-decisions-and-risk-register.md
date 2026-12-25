@@ -27,10 +27,11 @@
   - Access token stored **in application memory only** and sent via `Authorization: Bearer <token>`. Never stored in `localStorage` or `sessionStorage`.
   - Refresh token stored in an `HttpOnly`, `Secure` (in production), `SameSite=Lax` cookie, hashed (SHA-256) in PostgreSQL `refresh_tokens` with session `family_id`.
   - **Refresh Rotation & Reuse Detection:** Every successful `POST /api/v1/auth/refresh` rotates the refresh token and invalidates its predecessor; presenting a previously rotated/revoked token triggers immediate revocation of the entire token `family_id` and writes a security audit event.
-  - **CSRF Protection:** Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`, `/auth/logout-all`) enforce double-submit CSRF token / `Origin` validation.
+  - **CSRF Protection:** Cookie-authenticated endpoints (`/auth/refresh`, `/auth/logout`, `/auth/logout-all`) enforce double-submit CSRF token / `Origin` validation. See **`OD-12`** for logout with expired access JWT and cross-tab Web Locks refresh coordination.
   - **Strict JWT Validation:** Verify `iss`, `aud`, pinned `alg`, `exp`, and `nbf`.
   - **No Redis Dependency:** Authentication never depends on Redis availability.
-  - **Deactivation / Revocation:** Setting `users.is_active = false` revokes all active refresh tokens immediately; `GET /me/sessions` and `DELETE /me/sessions/:id` allow device/session revocation.
+  - **Password Hashing:** Governed by **`OD-09`** (`node:crypto` asynchronous `scrypt`).
+  - **Deactivation / Revocation:** Setting `users.is_active = false` revokes all active refresh tokens immediately; `GET /me/sessions` and `DELETE /me/sessions/:id` allow device/session revocation. Authenticated requests re-check `users.is_active` and `user_roles` in PostgreSQL.
 
 ### `OD-03` — Payment Provider, Stripe India Constraints & Vendor Ledger *(LOCKED)*
 - **Official Stripe India Research (Verified `2026-12-13` via `support.stripe.com` & `docs.stripe.com`):**
@@ -72,6 +73,44 @@
   - `order_items` and `order_item_tax_components` persist immutable tax snapshots (`taxable_amount_minor`, `tax_classification_code`, `component_type`, `rate_bps`, `tax_amount_minor`, `seller_state_code`, `delivery_state_code`) so historical orders never change when `tax_profiles` are edited.
   - **Explicitly Excluded:** Legally verified GST rate schedules, GSTIN verification, GSTR filing, e-invoicing/IRN, ITC set-off, and statutory tax accounting.
 
+### `OD-09` — Password Hashing (`node:crypto` Async `scrypt`) *(LOCKED — Phase 2 Decision Lock)*
+- **Decision:** Use **Node.js 24 built-in `node:crypto` asynchronous `scrypt`** (never `scryptSync`). *(Supersedes earlier ambiguous `Argon2id`/`bcrypt`/`bcryptjs` wording in `DOC-04`, `DOC-07`, `DOC-09`, and `DOC-10`; prior wording is preserved in history rather than silently erased.)*
+- **Approved Initial Profile:**
+  - `N = 16384` (`2^14`), `r = 8`, `p = 5`, derived key length **`64` bytes**, random salt **`>= 16` bytes** per password (`crypto.randomBytes(16)`), explicit **`maxmem = 33554432` (`32 MiB`)**.
+  - **Empirical Note (Node `v24.20.0`):** `N=16384, r=8, p=5` succeeds with `maxmem = 32 MiB` (~211 ms single-call on the ~5.7 GiB dev host) and fails with `ERR_CRYPTO_INVALID_SCRYPT_PARAMS` at `maxmem = 16 MiB` because OpenSSL's internal scrypt working memory exceeds 16 MiB.
+  - Constant-time verification via **`crypto.timingSafeEqual`** (after checking equal buffer lengths); dummy hash verification for unknown-email login attempts.
+  - **Versioned Encoding:** Store an unambiguous, self-describing format (e.g., `$scrypt$v=1$N=16384,r=8,p=5$<salt_b64url>$<key_b64url>`) so verification recognizes older parameter versions and supports transparent upgrade-on-login later.
+  - **No Silent Truncation & UTF-8 Limit:** Never silently truncate passwords. Preserve minimum length policy (≥ 8 characters, non-blank) and enforce an explicit maximum UTF-8 input limit of **`512` bytes** (rejecting larger payloads with `400` in Zod, well above normal passphrases while blocking memory/CPU abuse).
+- **Security Trade-Off & Benchmark Gate:** Per the OWASP Password Storage Cheat Sheet, `scrypt` (`N=2^14, r=8, p=5`) is a **lower-memory OWASP-listed configuration** (~16 MiB working set) — it is **not** claimed stronger than Argon2id. It is chosen because it is memory-hard, built into Node.js 24 LTS, requires zero npm dependencies or native build toolchains in `node:24-slim`, and avoids `bcryptjs`'s silent 72-byte truncation and pure-JS event-loop blocking. **Mandatory gate before production release:** benchmark latency, RSS memory, and libuv threadpool contention (`UV_THREADPOOL_SIZE`, default `4`) under realistic concurrent `/auth/login` and `/auth/register` load.
+
+### `OD-10` — Phase 2 Additive Database Hardening & Role Separation *(LOCKED — Phase 2 Decision Lock)*
+- **Decision:** Approve the design of a single additive Phase 2 `node-pg-migrate` hardening migration covering (after verifying actual Phase 1 schema):
+  1. Append-only `audit_logs` trigger (`prevent_append_only_mutation()`) + conditional `REVOKE UPDATE, DELETE ON audit_logs FROM app_user`.
+  2. `refresh_tokens` rotation, non-self-replacement, expiry, single-active-per-family (`WHERE revoked_at IS NULL`), and composite ownership `(replaced_by_token_id, user_id, family_id)` (`ON DELETE SET NULL (replaced_by_token_id)`).
+  3. One default address per user (`UNIQUE (user_id) WHERE is_default = TRUE`).
+  4. `vendor_applications` review-field consistency `CHECK` (requiring `reviewed_by`/`reviewed_at` on decisions and non-empty `review_notes` on `REJECTED`) + single-`APPROVED` partial unique index (`WHERE status = 'APPROVED'`).
+  5. Case-insensitive `stores.slug` uniqueness (`UNIQUE (LOWER(slug))`).
+- **Role-Separation Prerequisite:** `REVOKE UPDATE, DELETE` does **not** protect a table from its owner or a superuser. In Phase 1 local dev (`compose.yaml`: `storefront`) and CI (`docker-compose.test.yml`: `storefront_test`), `POSTGRES_USER` is both superuser and table owner, and no `app_user` role is created yet. True database-enforced immutability for `audit_logs`, `inventory_movements`, and `vendor_ledger_entries` requires separating the **migration/owner role** from the least-privilege **application runtime role (`app_user`)** (no table ownership, no `CREATE`/`ALTER`/`DROP`, no `TRIGGER` privileges).
+- **Safe `down` Migration Rule:** Rolling back the Phase 2 hardening migration may drop only the newly added triggers, constraints, and indexes — it must **never** drop tables or delete audit history or business data. *(Design locked here; SQL migration is NOT created or executed until Phase 2 implementation.)*
+
+### `OD-11` — Admin Permission Boundaries & `SUPER_ADMIN` Provisioning *(LOCKED — Phase 2 Decision Lock)*
+- **Decision:** Resolve generic `Admin` wording in `DOC-06` and align `DOC-02`/`DOC-03`/`DOC-07`:
+  - `CUSTOMER` and `VENDOR` are ordinary account roles.
+  - `ADMIN_OPS` may activate/deactivate ordinary `CUSTOMER`/`VENDOR` accounts only. `ADMIN_OPS` **cannot** deactivate itself, another `ADMIN_OPS` account, or a `SUPER_ADMIN` account, and cannot grant or revoke administrative roles.
+  - Only `SUPER_ADMIN` may grant or revoke the **`ADMIN_OPS`** role.
+  - **The application HTTP API must never grant or revoke `SUPER_ADMIN`.** `SUPER_ADMIN` provisioning/recovery occurs strictly via a controlled, out-of-band operator procedure (one-shot DB migration/CLI run using the privileged migration role, recorded in `audit_logs` with `actor_id = NULL` or operator identifier, never exposed as an HTTP endpoint).
+  - The **last active `SUPER_ADMIN`** cannot be deactivated or removed.
+  - `SUPER_ADMIN` accounts are protected from ordinary user-status mutations; self-deactivation and self-demotion through ordinary admin endpoints are forbidden.
+  - All admin mutations execute inside PostgreSQL transactions and append immutable `audit_logs` rows (`before_state`, `after_state`, `actor_id`, `actor_role`, `ip_address`).
+
+### `OD-12` — Expired-JWT Logout & Cross-Tab Refresh Coordination *(LOCKED — Phase 2 Decision Lock)*
+- **Decision:**
+  - **`POST /api/v1/auth/logout` with expired access JWT:** Accepts a valid refresh cookie + valid `X-CSRF-Token` double-submit header + allowlisted `Origin`/`Referer` **without** requiring a live access JWT. It revokes the matching `family_id` transactionally, clears auth and CSRF cookies with matching attributes, behaves idempotently when the cookie is absent/expired/already revoked, and never exposes session details to unauthenticated callers. CSRF and `Origin`/`Referer` checks remain strictly fail-closed.
+  - **Refresh Concurrency & Multi-Tab Coordination:** Server-side reuse detection stays strict (presenting a previously rotated/revoked token revokes the entire `family_id`, commits the revocation + `audit_logs` row **before** returning `401`). To prevent legitimate multi-tab races from causing false lockouts, the SPA implements **intra-tab single-flight refresh** plus **cross-tab coordination using the Web Locks API (`navigator.locks.request`)** where supported, with a safe coordination fallback (e.g., `BroadcastChannel` + bounded retry jitter or serialized refresh-retry). Waiting tabs rely on the browser's updated `HttpOnly` cookie after lock release. Access and refresh tokens are **never** stored in `localStorage` or `sessionStorage`.
+
+### `OD-13` — Phase 2 Non-Provisioning AWS Staging Preparation Boundary *(LOCKED — Phase 2 Decision Lock)*
+- **Decision:** Phase 2 AWS preparation consists strictly of **non-provisioning repository design artifacts** (no Terraform in Phase 2, no AWS CLI calls, no accounts/resources/secrets/paid infra): JSON/YAML IAM OIDC trust & EC2 instance-profile policies, Security Group specifications, RDS TLS (`global-bundle.pem`) & pool config guidance, S3/CloudFront OAC policy templates (for Phase 3+), SSM parameter-name manifest (**names only, zero secret values**), `docker-compose.prod.yml` & edge Nginx design drafts, and AWS Budgets cost-alert + explicit approval checklists.
+
 ---
 
 ## 3. Risk Register
@@ -87,3 +126,6 @@
 | **R-07** | Refresh token theft / replay | Low | High | `HttpOnly`/`Secure`/`SameSite=Lax` cookie, SHA-256 hashed in DB, rotation on every refresh, full `family_id` revocation on reuse detection |
 | **R-08** | Stripe India account invite-only constraint blocks live test keys | Medium | Medium | `PaymentProvider` interface allows `MockPaymentAdapter` in CI/local demos while keeping `StripePaymentAdapter` ready for test keys; production config fails fast if mock is active |
 | **R-09** | Unintended AWS costs during development | Low | Medium | Use local Docker for Phases 1–6; require explicit owner approval before provisioning RDS/EC2 in Phase 7 |
+| **R-10** | `scrypt` CPU/memory contention under concurrent login bursts (`UV_THREADPOOL_SIZE` default `4`) | Medium | Medium | Explicit `maxmem = 32 MiB`, async `crypto.scrypt` only, strict `/auth/*` rate limiting, `512`-byte UTF-8 input cap, mandatory concurrency/memory benchmark before prod release (`OD-09`) |
+| **R-11** | False refresh-token reuse lockouts from legitimate simultaneous multi-tab refreshes | Medium | Medium | Keep strict server-side `family_id` reuse detection (`OD-02`) while adding intra-tab single-flight + Web Locks API cross-tab coordination (with safe fallback) in SPA (`OD-12`) |
+| **R-12** | Table-owner/superuser privilege bypasses `REVOKE UPDATE, DELETE` on `audit_logs`, `inventory_movements`, `vendor_ledger_entries` | Medium | High | Separate migration/owner role from least-privilege runtime `app_user` role (no ownership/DDL/TRIGGER privileges) in staging/production (`OD-10`); retain `BEFORE UPDATE OR DELETE` trigger as defense-in-depth |

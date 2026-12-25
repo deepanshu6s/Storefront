@@ -57,13 +57,13 @@
 ### 2.1 Auth & Profile (`/api/v1/auth`, `/api/v1/me`)
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `POST` | `/auth/register` | Public | Register customer account |
-| `POST` | `/auth/login` | Public | Authenticate & issue session/tokens |
-| `POST` | `/auth/logout` | Authenticated + CSRF | Revoke current refresh token family |
-| `POST` | `/auth/logout-all` | Authenticated + CSRF | Revoke all active sessions/refresh tokens for user |
-| `POST` | `/auth/refresh` | Refresh Cookie + CSRF | Rotate refresh token & issue new access token |
-| `GET` | `/me` | Authenticated | Get current user profile & `roles[]` |
-| `PATCH` | `/me` | Authenticated | Update profile name/password |
+| `POST` | `/auth/register` | Public | Register customer account (`z.strictObject` rejects role/store fields; `CUSTOMER` only; password ≥ 8 chars, ≤ 512 UTF-8 bytes, no silent truncation per `OD-09`) |
+| `POST` | `/auth/login` | Public | Authenticate & issue in-memory JWT + `HttpOnly` refresh cookie + CSRF cookie (dummy-hash verify on unknown email) |
+| `POST` | `/auth/logout` | Refresh Cookie + CSRF + `Origin` | **Works even when the 15m access JWT is expired (`OD-12`).** Revokes current `family_id` transactionally, clears auth & CSRF cookies with matching attributes; idempotent & non-leaking if cookie absent/expired/revoked |
+| `POST` | `/auth/logout-all` | Authenticated + CSRF + `Origin` | Revoke all active sessions/refresh tokens for user & clear cookies |
+| `POST` | `/auth/refresh` | Refresh Cookie + CSRF + `Origin` | Rotate refresh token & issue new access token; reuse commits full `family_id` revocation + `audit_logs` before `401` (SPA coordinates tabs via Web Locks per `OD-12`) |
+| `GET` | `/me` | Authenticated | Get current user profile & live `roles[]` |
+| `PATCH` | `/me` | Authenticated | Update profile name/password (password change requires `currentPassword` & revokes active refresh families) |
 | `GET` | `/me/sessions` | Authenticated | List active sessions for current user |
 | `DELETE` | `/me/sessions/:sessionId` | Authenticated | Revoke a specific device session |
 | `GET` | `/me/addresses` | Customer / Vendor | List saved Indian delivery addresses |
@@ -130,10 +130,10 @@
 ### 2.5 Admin Governance (`/api/v1/admin`) — *Admin Role + Audit Logged*
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
-| `GET` | `/admin/analytics` | Admin | Marketplace-wide GMV, orders, vendor metrics |
-| `GET` | `/admin/vendor-applications` | Admin | List pending/reviewed vendor applications |
-| `POST` | `/admin/vendor-applications/:id/approve` | Admin | Approve application & activate store |
-| `POST` | `/admin/vendor-applications/:id/reject` | Admin | Reject application with reason |
+| `GET` | `/admin/analytics` | `ADMIN_OPS` / `SUPER_ADMIN` | Marketplace-wide GMV, orders, vendor metrics |
+| `GET` | `/admin/vendor-applications` | `ADMIN_OPS` / `SUPER_ADMIN` | List pending/reviewed vendor applications |
+| `POST` | `/admin/vendor-applications/:id/approve` | `ADMIN_OPS` / `SUPER_ADMIN` | Approve application, activate `ACTIVE` store, add `VENDOR` (**preserving `CUSTOMER`**), write `audit_logs` |
+| `POST` | `/admin/vendor-applications/:id/reject` | `ADMIN_OPS` / `SUPER_ADMIN` | Reject application with mandatory `review_notes`, write `audit_logs` |
 | `GET` | `/admin/vendors/:storeId/status` | Admin Ops / Super | Inspect vendor store status |
 | `PATCH` | `/admin/vendors/:storeId/status` | Super Admin | Suspend or reactivate vendor store |
 | `GET` | `/admin/categories` | Admin Ops / Super | List marketplace categories (incl. inactive) |
@@ -156,10 +156,10 @@
 | `GET` | `/admin/tax-profiles` | Super Admin | List configurable demo GST tax profiles |
 | `POST` | `/admin/tax-profiles` | Super Admin | Create configurable demo GST tax profile |
 | `PATCH` | `/admin/tax-profiles/:id` | Super Admin | Update/deactivate configurable demo GST tax profile |
-| `GET` | `/admin/users` | Admin | List marketplace users, roles, and active status |
-| `PATCH` | `/admin/users/:userId/status` | Admin | Activate or deactivate user account (revokes all refresh tokens) |
-| `GET` | `/admin/audit-logs` | Admin | Query immutable administrative audit trail |
-| `PATCH` | `/admin/users/:userId/roles` | Super Admin | Grant/revoke `ADMIN_OPS` role (`user_roles`) |
+| `GET` | `/admin/users` | `ADMIN_OPS` / `SUPER_ADMIN` | List marketplace users, roles, and active status (never exposes `password_hash`) |
+| `PATCH` | `/admin/users/:userId/status` | `ADMIN_OPS` / `SUPER_ADMIN` (`OD-11`) | Activate/deactivate ordinary `CUSTOMER`/`VENDOR` accounts (revokes all refresh tokens, writes `audit_logs`). **`ADMIN_OPS` cannot deactivate self, another `ADMIN_OPS`, or `SUPER_ADMIN`;** `SUPER_ADMIN` accounts are protected, no self-deactivation, and the **last active `SUPER_ADMIN`** cannot be deactivated |
+| `GET` | `/admin/audit-logs` | `ADMIN_OPS` / `SUPER_ADMIN` | Query immutable administrative audit trail |
+| `PATCH` | `/admin/users/:userId/roles` | `SUPER_ADMIN` only (`OD-11`) | Grant/revoke **`ADMIN_OPS`** role only (`user_roles`, writes `audit_logs`). **HTTP API never grants or revokes `SUPER_ADMIN`** (out-of-band operator bootstrap/recovery only) |
 
 ### 2.6 Webhooks & Health
 | Method | Path | Auth | Purpose |

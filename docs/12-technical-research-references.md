@@ -23,6 +23,7 @@
 | **Stripe SDK** | **`stripe` `23.x` (`23.3.0`)** | `engines.node >= 20`, Node 24 LTS compatible; test mode `PaymentIntent` & `Refund` behind `PaymentProvider` | `https://docs.stripe.com/sdks` |
 | **Frontend State / Testing** | **TanStack Query v5**, **Vitest**, **Supertest**, **Playwright** | Type-safe query caching, unit/integration/concurrency tests, E2E | `https://tanstack.com/query/latest` |
 | **GitHub Actions** | **`actions/checkout@v6`**, **`actions/setup-node@v6`**, **`aws-actions/configure-aws-credentials@v6`** | Current v6 major releases (Node 24 runner support); pinned to full 40-char commit SHAs in workflows with OIDC `id-token: write` | `https://docs.github.com/en/actions` |
+| **Password Hashing** | **Node.js 24 built-in `node:crypto` async `scrypt`** (`OD-09`) | `N=16384, r=8, p=5`, 64-byte key, ≥16-byte salt, `maxmem=32 MiB`; zero npm deps / zero native toolchain in `node:24-slim` | `https://nodejs.org/docs/latest-v24.x/api/crypto.html` |
 
 ---
 
@@ -121,3 +122,16 @@ All research was conducted against official documentation during Phase 0. No fin
 - **References:**
   - GST Council Portal: `https://gstcouncil.gov.in/`
   - Central Board of Indirect Taxes and Customs (CBIC): `https://www.cbic.gov.in/`
+
+### 1.10 Password Hashing (`node:crypto` Async `scrypt`) & Browser Lock Coordination (`OD-09`, `OD-12`)
+- **Password Storage Research (`OWASP` + `Node.js 24`):**
+  - OWASP recommends Argon2id as primary choice and lists **`scrypt`** as an approved memory-hard alternative with equivalent-tier trade-offs (`N=2^17, r=8, p=1` ~128 MiB down to **`N=2^14 (16384), r=8, p=5`** ~16 MiB baseline).
+  - Node.js 24 built-in `node:crypto.scrypt()` executes asynchronously on the libuv threadpool (default `UV_THREADPOOL_SIZE = 4`), requires zero external packages or native C/C++ build toolchains in `node:24-slim` (unlike native `argon2`/`bcrypt`), and avoids `bcryptjs`'s silent 72-byte UTF-8 truncation and pure-JS main-thread overhead.
+  - **Explicit Memory Guard (verified on Node `v24.20.0`):** `N=16384, r=8, p=5, keylen=64` succeeds with explicit `maxmem = 32 * 1024 * 1024` (32 MiB; ~211 ms single hash on the ~5.7 GiB dev host) and throws `ERR_CRYPTO_INVALID_SCRYPT_PARAMS` at `maxmem = 16 MiB` due to OpenSSL working-memory overhead above `128 * N * r`.
+  - **Honest Trade-Off:** This lower-memory `scrypt` profile is **not** claimed stronger than Argon2id; realistic concurrency/memory benchmarking is required before production release (`OD-09`, `R-10`).
+- **Cross-Tab Coordination Research (`Web Locks API`):**
+  - Standard browser Web Locks (`navigator.locks.request`) serialize asynchronous refresh calls across tabs of the same origin without storing tokens in `localStorage`/`sessionStorage`, avoiding false refresh-token reuse lockouts while keeping server-side `family_id` reuse detection strict (`OD-12`).
+- **References:**
+  - OWASP Password Storage Cheat Sheet: `https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html`
+  - Node.js v24 Crypto API (`crypto.scrypt`, `crypto.timingSafeEqual`): `https://nodejs.org/docs/latest-v24.x/api/crypto.html`
+  - MDN Web Locks API: `https://developer.mozilla.org/en-US/docs/Web/API/Web_Locks_API`

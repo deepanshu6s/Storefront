@@ -43,6 +43,7 @@ Legend: **Yes** = Allowed | **Own** = Allowed only for resources owned by the ac
 |---|---|---|---|---|---|
 | Browse active catalog / vendor storefronts | Yes | Yes | Yes | Yes | Yes |
 | Manage own profile, sessions & saved addresses | Unauth | Own | Own | Own | Own |
+| Log out current session (`POST /auth/logout`) | Cookie+CSRF* | Own | Own | Own | Own |
 | Manage shopping cart & checkout | Unauth | Own | Own | No* | No* |
 | View own orders & request cancellation/refund | Unauth | Own | Own | Yes (Read) | Yes |
 | Submit vendor application | Unauth | Yes (Non-Vendor) | No** | No | No |
@@ -55,11 +56,17 @@ Legend: **Yes** = Allowed | **Own** = Allowed only for resources owned by the ac
 | Manage marketplace categories | Unauth | No | No | Yes | Yes |
 | Issue Stripe refunds | Unauth | No | No | Yes (Approval) | Yes |
 | Replay dead-letter webhook/outbox events | Unauth | No | No | Yes | Yes |
-| Manage admin roles / tax profiles / simulated settlements | Unauth | No | No | No | Yes |
+| Manage admin roles (`ADMIN_OPS` only) / tax profiles / simulated settlements | Unauth | No | No | No | Yes |
+| Grant or revoke `SUPER_ADMIN` role via HTTP API | No | No | No | No | No** |
+| Deactivate ordinary `CUSTOMER` / `VENDOR` accounts | Unauth | No | No | Yes | Yes |
+| Deactivate `ADMIN_OPS` / `SUPER_ADMIN` or self | Unauth | No | No | No | Protected*** |
 | View audit logs | Unauth | No | No | Yes | Yes |
 
-*\*Admins should not place orders using privileged admin accounts; separate customer accounts are used for purchasing.*  
-*\*\*Initial release enforces 1 owned store per vendor account (`stores.owner_user_id UNIQUE`).*
+*\*`POST /api/v1/auth/logout` works even when the 15m access JWT has expired, provided the caller presents a valid refresh cookie, matching `X-CSRF-Token`, and allowlisted `Origin`/`Referer` (`OD-12`).*
+
+*\*\*Initial release enforces 1 owned store per vendor account (`stores.owner_user_id UNIQUE`). The application API **never** grants or revokes `SUPER_ADMIN`; provisioning/recovery uses a controlled out-of-band operator procedure (`OD-11`).*
+
+*\*\*\*No admin may self-deactivate or self-demote via ordinary admin endpoints; the **last active `SUPER_ADMIN`** can never be deactivated or removed (`OD-11`).*
 
 ---
 
@@ -67,11 +74,13 @@ Legend: **Yes** = Allowed | **Own** = Allowed only for resources owned by the ac
 
 Per brief requirement: *"Do not assume that every administrative operation should automatically be available to every admin user without considering permission boundaries."*
 
-We define two administrative tiers (or scoped permission flags on `admin` users):
-1. **Marketplace Moderator / Support Admin (`ADMIN_OPS`):** Can review vendor applications, moderate products, manage categories, view orders/payments, and process standard refund reviews. Cannot create/demote other admins or alter platform fee configuration.
-2. **Super Admin (`SUPER_ADMIN`):** Full governance including granting/revoking `ADMIN_OPS` permissions, suspending high-volume vendors, and modifying marketplace-wide settings.
+We define two administrative tiers (or scoped permission flags on `admin` users) per **`OD-11`**:
+1. **Marketplace Moderator / Support Admin (`ADMIN_OPS`):** Can review vendor applications, moderate products, manage categories, view orders/payments, process standard refund reviews, and activate/deactivate **ordinary `CUSTOMER` and `VENDOR` accounts only**. Cannot deactivate itself, another `ADMIN_OPS`, or a `SUPER_ADMIN`; cannot grant or revoke administrative roles; cannot suspend/reactivate vendor stores; cannot alter platform fee/tax configuration.
+2. **Super Admin (`SUPER_ADMIN`):** Full governance including granting/revoking **`ADMIN_OPS`** only, suspending/reactivating vendors, and modifying marketplace-wide settings. **Cannot** grant/revoke `SUPER_ADMIN` via the HTTP API, cannot self-deactivate or self-demote through ordinary admin endpoints, and cannot deactivate/remove the **last active `SUPER_ADMIN`**.
 
-All admin mutations write an immutable record to `audit_logs` (`actor_id`, `action`, `entity_type`, `entity_id`, `before_state`, `after_state`, `ip_address`, `created_at`).
+**Controlled `SUPER_ADMIN` Bootstrap & Recovery Procedure (`OD-11`):** Because no HTTP endpoint can create or modify `SUPER_ADMIN`, initial provisioning and emergency recovery execute out-of-band via a one-shot operator CLI/SQL procedure run under the privileged migration/owner database role (never the runtime `app_user` role). Every bootstrap/recovery action inserts an immutable `audit_logs` row documenting `action`, `entity_id`, `after_state`, and operator justification.
+
+All admin mutations execute inside PostgreSQL transactions and write an immutable record to `audit_logs` (`actor_id`, `actor_role`, `action`, `entity_type`, `entity_id`, `before_state`, `after_state`, `ip_address`, `created_at`). *(Admin accounts should not place orders as customers; separate customer accounts are used for purchasing.)*
 
 ---
 
@@ -85,3 +94,6 @@ All admin mutations write an immutable record to `audit_logs` (`actor_id`, `acti
 6. **Unapproved/Suspended Vendor Access:** Vendor with `PENDING` or `SUSPENDED` store attempts to publish products or fulfill orders $\rightarrow$ `403 Forbidden`.
 7. **Customer Cross-Account Order Access:** Customer A requests `GET /api/v1/orders/:customerBOrderId` $\rightarrow$ `403 Forbidden`.
 8. **Unauthenticated Protected Access:** Guest calls any `/cart`, `/checkout`, `/orders`, `/vendor/*`, or `/admin/*` route $\rightarrow$ `401 Unauthorized`.
+9. **`ADMIN_OPS` Targeting Admin or Self:** `ADMIN_OPS` calls `PATCH /api/v1/admin/users/:targetId/status` targeting itself, another `ADMIN_OPS`, or a `SUPER_ADMIN`, or calls `PATCH /api/v1/admin/users/:targetId/roles` $\rightarrow$ `403 Forbidden`.
+10. **API `SUPER_ADMIN` Grant/Revoke Attempt:** Even a `SUPER_ADMIN` attempts to grant/revoke `SUPER_ADMIN` via `PATCH /api/v1/admin/users/:targetId/roles` $\rightarrow$ `400`/`403` rejected.
+11. **Last Active `SUPER_ADMIN` & Self-Deactivation:** Attempt to deactivate the last active `SUPER_ADMIN` or self-deactivate via ordinary admin endpoints $\rightarrow$ `403`/`409` rejected with zero DB change.

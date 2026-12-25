@@ -117,3 +117,13 @@ Executed via four independent read-only specialist audits (Financial Integrity &
   - **Design correction complete:** All 16 specification documents synchronized (`DOC-03`, `DOC-05`, `DOC-06`, `DOC-07`, `DOC-08`, `DOC-11`, `DOC-14`, `DOC-15` updated in this checkpoint).
   - **Awaiting implementation verification:** Database migrations, Express endpoints, worker recovery loops, React UI state guards, and automated test suites remain to be implemented in Phases 1–7.
   - **Runtime tests not executed:** Zero runtime tests (`TC-01`–`TC-53`), migrations, or SQL reconciliation queries have been executed in Phase 0.2.1.
+
+## 23. Phase 2 Decision Lock Addendum (`0a66bc0` Baseline — `2026-12-25`)
+Following Phase 1 completion (`0a66bc0`) and the read-only Phase 2 pre-implementation architecture review, the Project Owner locked five Phase 2 decisions in [11-open-decisions-and-risk-register.md](11-open-decisions-and-risk-register.md) (preserving all Phase 0.2.1 history above verbatim):
+- **`OD-09`:** Node.js 24 built-in `node:crypto` async `scrypt` (`N=16384, r=8, p=5`, 64B key, ≥16B salt, `maxmem=32 MiB`, `timingSafeEqual`, versioned encoding, 512B UTF-8 max / no silent truncation; benchmark required before prod release).
+- **`OD-10`:** Additive Phase 2 DB hardening migration design (`audit_logs` append-only trigger + `REVOKE`, `refresh_tokens` rotation/family/composite FK guards, `addresses.is_default`, `vendor_applications` review consistency + single-`APPROVED`, `stores` `LOWER(slug)`, safe non-destructive `down`) and mandatory migration/owner vs runtime `app_user` role separation in staging/prod.
+- **`OD-11`:** Strict `ADMIN_OPS` vs `SUPER_ADMIN` boundaries (ordinary accounts only for `ADMIN_OPS`; only `SUPER_ADMIN` grants/revokes `ADMIN_OPS`; HTTP API never grants/revokes `SUPER_ADMIN`; last active `SUPER_ADMIN` & self-protection; out-of-band bootstrap/recovery).
+- **`OD-12`:** `POST /auth/logout` works with expired access JWT (valid refresh cookie + CSRF + `Origin`) + SPA intra-tab single-flight and Web Locks API cross-tab refresh coordination while keeping server-side reuse detection strict.
+- **`OD-13`:** Non-provisioning Phase 2 AWS staging preparation (JSON/YAML/MD templates only; no Terraform, no paid resources).
+
+*Status: Phase 2 decision lock and documentation alignment complete; Phase 2 application implementation has **not** started.*

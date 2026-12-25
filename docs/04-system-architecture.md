@@ -68,7 +68,8 @@ flowchart TD
 
 ### Data Access & Transaction Layer (`OD-01`: `pg` + `node-pg-migrate`)
 - **Zero ORMs:** All SQL is authored as explicit parameterized queries (`$1, $2`) via `node-postgres` (`pg` `Pool`), with schema evolution managed by `node-pg-migrate`.
-- **Transaction Helper (`withTransaction`):** Acquires a `PoolClient`, executes `BEGIN`, runs the service callback, issues `COMMIT` on success or `ROLLBACK` on error, and always calls `client.release()`. Supports deterministic retry on PostgreSQL deadlock (`40P01`) where safe.
+- **Transaction Helper (`withTransaction`):** Acquires a `PoolClient`, executes `BEGIN`, runs the service callback, issues `COMMIT` on success or `ROLLBACK` on error, and always calls `client.release()`. Supports deterministic retry on PostgreSQL deadlock (`40P01`) where safe. *(Note: Auth reuse-detection revocations must return a discriminated result and **commit** before sending `401` — throwing inside `withTransaction` would roll back the family revocation and audit entry.)*
+- **Database Role Separation (`OD-10`):** Production/staging separates the **migration/owner role** (runs DDL migrations and owns protected tables) from the least-privilege **runtime role (`app_user`)** (no ownership, no DDL/TRIGGER rights, `UPDATE`/`DELETE` revoked on `audit_logs`, `inventory_movements`, and `vendor_ledger_entries`).
 - **Typed Query Results:** Repositories accept `Pool | PoolClient` (so methods compose seamlessly inside or outside transactions), map `QueryResultRow` records into strict TypeScript domain DTOs, and never leak raw `pg` rows to controllers.
 
 ### Payment Provider Boundary (`OD-03`)
@@ -80,7 +81,7 @@ flowchart TD
 
 | Module | Owns Tables / Resources | Key Dependencies |
 |---|---|---|
-| **auth** | `users`, `user_roles`, `refresh_tokens` | Argon2id/bcrypt, JWT (memory), HttpOnly cookie + CSRF |
+| **auth** | `users`, `user_roles`, `refresh_tokens` | `node:crypto` async `scrypt` (`OD-09`), JWT (memory), HttpOnly cookie + CSRF, Web Locks refresh coordination (`OD-12`) |
 | **users** | `users`, `addresses` | auth |
 | **vendors** | `vendor_applications`, `stores` | auth, storage (S3), audit |
 | **catalog** | `categories`, `tax_profiles`, `products`, `product_variants`, `product_images` | vendors, cache (Redis), storage (S3) |
@@ -120,5 +121,6 @@ flowchart TD
 - **Routing & Code Splitting:** Lazy-loaded route groups matching `DOC-08`: Public Customer Storefront (`/`, `/products/:slug`, `/categories/:slug`, `/stores/:slug`, `/cart`, `/checkout`, `/checkout/result`, `/orders/*`, `/me/*`), Vendor Console (`/vendor/*`), and Admin Console (`/admin/*`), guarded by `ProtectedRoute(allowedRoles)`.
 - **State Management:**
   - **Server State:** TanStack Query (caching, invalidation, loading/error states, optimistic cart updates).
-  - **Client UI State:** React Context / lightweight store for auth session metadata and drawer/modal state.
+  - **Client UI State:** React Context / lightweight store for auth session metadata and drawer/modal state (access tokens held **in memory only**; never `localStorage`/`sessionStorage`).
+  - **Cross-Tab Refresh Coordination (`OD-12`):** Auth API client runs **single-flight refresh within each tab** and coordinates concurrent refreshes **across tabs** via the **Web Locks API (`navigator.locks.request`)** where supported, with a safe coordination fallback (e.g., `BroadcastChannel` + bounded retry). Waiting tabs rely on the browser's updated `HttpOnly` cookie once the lock releases. Server-side refresh-token reuse detection remains strictly enforced.
 - **Type-Safe API Contracts:** Shared TypeScript DTO interfaces and Zod schemas ensuring compile-time alignment between frontend requests and backend responses.

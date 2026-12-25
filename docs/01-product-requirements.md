@@ -30,7 +30,7 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 ## 3. Functional Requirements
 
 ### 3.1 Customer Functionality (`FR-CUST`)
-- **FR-CUST-01:** Register, log in, log out, and manage profile details (name, email, password).
+- **FR-CUST-01:** Register, log in, log out (including when the short-lived access JWT has expired, using valid refresh cookie + CSRF + `Origin` per `OD-12`), and manage profile details (name, email, password hashed via `node:crypto` async `scrypt` per `OD-09`).
 - **FR-CUST-02:** Browse marketplace homepage, curated collections, categories, and individual vendor store pages.
 - **FR-CUST-03:** Search products by keyword; filter by category, price range, vendor, availability; sort by relevance, price, newest.
 - **FR-CUST-04:** View product detail page showing vendor attribution, variants (e.g., size/color/option), SKU, INR pricing, currently listed stock availability estimate (with confirmed availability enforced atomically at checkout), and CloudFront OAC / S3-hosted images.
@@ -53,7 +53,7 @@ Storefront is a multi-vendor e-commerce marketplace and inventory operations pla
 ### 3.3 Admin Functionality (`FR-ADMIN`)
 - **FR-ADMIN-01:** View marketplace-wide KPIs (GMV, active vendors, orders, payment health, low-stock anomalies).
 - **FR-ADMIN-02:** Review pending vendor applications; approve or reject with recorded reason.
-- **FR-ADMIN-03:** Suspend or reactivate existing vendors; manage customer/user account statuses.
+- **FR-ADMIN-03:** Suspend or reactivate existing vendors (`SUPER_ADMIN` only); manage ordinary `CUSTOMER`/`VENDOR` account statuses (`ADMIN_OPS` cannot deactivate self, peers, or `SUPER_ADMIN` per `OD-11`).
 - **FR-ADMIN-04:** Create, edit, reorder, and deactivate hierarchical product categories.
 - **FR-ADMIN-05:** View marketplace-wide products and moderate (flag/unpublish) policy-violating listings.
 - **FR-ADMIN-06:** Monitor inventory movement logs and anomalous stock adjustments across vendors.

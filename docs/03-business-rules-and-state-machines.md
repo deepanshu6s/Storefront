@@ -30,6 +30,7 @@ stateDiagram-v2
 
 - **Rule:** Approving a vendor application **adds** `VENDOR` in `user_roles` while preserving `CUSTOMER`.
 - **Rule:** Only `ACTIVE` stores appear in public catalog queries or accept checkouts. Suspending a store hides its listings and invalidates Redis catalog keys while preserving historical orders for fulfillment/refunds.
+- **Rule:** Application review transitions require `reviewed_by` and `reviewed_at`; `REJECTED` additionally requires non-empty `review_notes`. At most one `PENDING` and at most one `APPROVED` application may exist per `user_id` (`OD-10`). `stores.slug` is normalized lowercase with case-insensitive uniqueness.
 
 ### 1.3 Parent Order Lifecycle (`orders.status`)
 
@@ -224,6 +225,22 @@ stateDiagram-v2
 ```
 
 > **Portfolio Disclaimer:** `vendor_ledger_entries` and `vendor_settlements` represent **simulated internal payable records** for demonstration only. No real bank transfers or Stripe Connect payouts occur.
+
+### 1.10 Identity, Refresh-Token Concurrency, Address & Admin Governance Rules (`OD-09`–`OD-12`)
+
+- **Password Policy & Hashing (`OD-09`):** `node:crypto` async `scrypt` (`N=16384, r=8, p=5`, 64-byte key, ≥16-byte random salt, explicit `maxmem = 32 MiB`, `timingSafeEqual`, versioned encoding `$scrypt$v=1$...`). Minimum 8 non-blank characters; maximum **512 UTF-8 bytes** (explicit `400` rejection — **never** silently truncated). Password changes via `PATCH /me` require `currentPassword` verification and revoke active refresh families.
+- **Refresh-Token Rotation & Strict Reuse Detection (`OD-02`, `OD-10`, `OD-12`):**
+  1. Lock presented row: `SELECT ... FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE`.
+  2. If `revoked_at IS NOT NULL` (**reuse detected**): revoke entire `family_id` (`SET revoked_at = NOW() WHERE family_id = $1 AND revoked_at IS NULL`), append `audit_logs` security event, **commit the transaction** (do NOT throw before commit), clear cookies, and return `401`.
+  3. If expired or `users.is_active = FALSE`: revoke row/family, commit, clear cookies, and return `401`.
+  4. Normal rotation order (satisfies `uq_refresh_tokens_one_active_per_family` and `chk_refresh_tokens_rotated_revoked` without deferrable constraints): (a) `UPDATE old SET revoked_at = NOW() WHERE id = $oldId AND revoked_at IS NULL`; (b) `INSERT new` (same `user_id`, `family_id`, `revoked_at = NULL`); (c) `UPDATE old SET replaced_by_token_id = $newId WHERE id = $oldId`; (d) commit.
+  5. **Browser Multi-Tab Coordination:** SPA uses intra-tab single-flight refresh plus **Web Locks API (`navigator.locks.request`)** (with safe fallback such as `BroadcastChannel` + bounded retry) so legitimate simultaneous tab refreshes do not trigger server-side reuse lockouts. Waiting tabs read the updated `HttpOnly` cookie after lock release. Server-side reuse detection is never weakened.
+- **Expired-Access-JWT Logout (`OD-12`):** `POST /api/v1/auth/logout` accepts a valid refresh cookie + valid `X-CSRF-Token` + allowlisted `Origin`/`Referer` even when the 15m access JWT is expired. It revokes the matching `family_id` transactionally, clears auth and CSRF cookies with matching attributes, behaves idempotently when the cookie is absent/expired/revoked, and reveals no session details to unauthenticated callers.
+- **Address Book Default Invariant (`OD-10`):** At most one address per `user_id` may have `is_default = TRUE` (`uq_addresses_default_per_user`). Setting a new default clears the prior default inside the same transaction.
+- **Admin Governance & `SUPER_ADMIN` Protection (`OD-11`):**
+  - `ADMIN_OPS` manages ordinary `CUSTOMER`/`VENDOR` account status only; forbidden from deactivating self, another `ADMIN_OPS`, or `SUPER_ADMIN`, and forbidden from granting/revoking admin roles.
+  - Only `SUPER_ADMIN` grants/revokes `ADMIN_OPS`. The HTTP API **never** grants or revokes `SUPER_ADMIN` (out-of-band operator bootstrap/recovery only, audit-logged).
+  - The **last active `SUPER_ADMIN`** cannot be deactivated or removed. Self-deactivation and self-demotion via ordinary admin endpoints are forbidden. All admin mutations run transactionally and write immutable `audit_logs` records.
 
 ---
 
