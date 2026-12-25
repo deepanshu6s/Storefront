@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+coverage/
+*.zip
+*.dump
+package-lock.json
+docs/
+.agents/
+AGENTS.md
+LOCAL_DEVELOPMENT.md
+compose.yaml
+*.yml
+*.yaml

@@ -1,0 +1,125 @@
+/*
+ * StoreFront Design Tokens — Seashell Garnet Afternoon (DOC-08)
+ * Verified WCAG 2.2 AA contrast pairings.
+ */
+
+:root {
+  /* Supplied Palette */
+  --color-deep-teal: #30525c;
+  --color-sea-teal: #09a1a1;
+  --color-ocean-blue: #5484a4;
+  --color-soft-blue: #acc0d3;
+  --color-warm-sand: #f6c992;
+  --color-dusty-rose: #d396a6;
+
+  /* Semantic & Neutral Surfaces */
+  --bg-canvas: #faf9f7;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f2f0ec;
+  --bg-sand-tint: rgba(246, 201, 146, 0.25);
+  --bg-soft-blue-tint: rgba(172, 192, 211, 0.2);
+  --bg-rose-tint: rgba(211, 150, 166, 0.2);
+
+  /* Borders & Focus */
+  --border-default: #d8d4cc;
+  --border-strong: #7a766e;
+  --focus-ring: #09a1a1;
+  --focus-ring-subtle: #30525c;
+
+  /* Typography Colors */
+  --text-primary: #1b2a2f;
+  --text-secondary: #4a5d63;
+  --text-on-dark: #faf9f7;
+
+  /* Status Colors (WCAG AA compliant foregrounds on white/canvas) */
+  --status-success: #0f766e;
+  --status-warning: #854d0e;
+  --status-error: #9f2d46;
+
+  /* Font Families */
+  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Type Scale */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-h4: 1.25rem;
+  --text-h3: 1.5rem;
+  --text-h2: 2rem;
+  --text-h1: clamp(2rem, 4vw, 2.75rem);
+
+  /* Spacing & Layout */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  --container-max: 1320px;
+  --header-height: 68px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: var(--font-sans);
+  font-size: 16px;
+  color: var(--text-primary);
+  background-color: var(--bg-canvas);
+  line-height: 1.5;
+  scroll-padding-top: calc(var(--header-height) + var(--space-4));
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* WCAG 2.2 SC 2.4.7 & 2.4.11 Focus Visible */
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.surface-subtle :focus-visible {
+  outline-color: var(--focus-ring-subtle);
+}
+
+/* WCAG 2.2 SC 2.4.1 Skip Link */
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: var(--space-2);
+  z-index: 100;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-deep-teal);
+  color: var(--text-on-dark);
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+.skip-link:focus {
+  left: var(--space-4);
+}

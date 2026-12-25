@@ -1,0 +1,44 @@
+{
+  "name": "storefront",
+  "version": "0.1.0",
+  "private": true,
+  "description": "StoreFront — Multi-vendor marketplace & concurrent-safe inventory platform (INR, modular monolith)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0",
+    "npm": ">=10.0.0"
+  },
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c teal,blue \"npm run dev --workspace=server\" \"npm run dev --workspace=client\"",
+    "dev:server": "npm run dev --workspace=server",
+    "dev:client": "npm run dev --workspace=client",
+    "build": "npm run build --workspace=server && npm run build --workspace=client",
+    "typecheck": "npm run typecheck --workspace=server && npm run typecheck --workspace=client",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test --workspace=server && npm run test --workspace=client",
+    "test:unit": "npm run test:unit --workspace=server && npm run test --workspace=client",
+    "test:integration": "npm run test:integration --workspace=server",
+    "migrate:up": "npm run migrate:up --workspace=server",
+    "migrate:down": "npm run migrate:down --workspace=server",
+    "migrate:status": "npm run migrate:status --workspace=server"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.0",
+    "concurrently": "^9.2.0",
+    "cross-env": "^10.1.0",
+    "eslint": "^9.39.0",
+    "eslint-config-prettier": "^10.1.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.20",
+    "globals": "^16.5.0",
+    "prettier": "^3.6.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.0"
+  }
+}

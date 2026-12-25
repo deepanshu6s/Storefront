@@ -1,0 +1,41 @@
+# StoreFront — Ephemeral CI / Integration Test Stack (DOC-09 §2)
+# Uses tmpfs and non-conflicting host ports (5433 / 6380) so local dev volumes are untouched.
+
+name: storefront-test
+
+services:
+  postgres-test:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: storefront_test
+      POSTGRES_USER: storefront_test
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:-storefront_test_only}
+    ports:
+      - '127.0.0.1:5433:5432'
+    tmpfs:
+      - /var/lib/postgresql:size=512m
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U storefront_test -d storefront_test']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis-test:
+    image: redis:7.4-alpine
+    command:
+      - redis-server
+      - --save
+      - ''
+      - --appendonly
+      - 'no'
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - '127.0.0.1:6380:6379'
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
