@@ -1,0 +1,55 @@
+# StoreFront — SSM Parameter Store Manifest (NAMES ONLY — ZERO SECRET VALUES)
+prefix: /storefront/<env>/
+
+runtime_api_and_worker:
+  - name: /storefront/<env>/DATABASE_URL
+    type: SecureString
+    note: Must connect as least-privilege app_user (never migrator/owner)
+  - name: /storefront/<env>/JWT_ACCESS_SECRET
+    type: SecureString
+    note: Random >= 32 bytes base64url, distinct from CSRF_SECRET
+  - name: /storefront/<env>/JWT_ISSUER
+    type: String
+  - name: /storefront/<env>/JWT_AUDIENCE
+    type: String
+  - name: /storefront/<env>/JWT_ACCESS_TTL_SECONDS
+    type: String
+    example: '900'
+  - name: /storefront/<env>/REFRESH_TOKEN_TTL_DAYS
+    type: String
+    example: '7'
+  - name: /storefront/<env>/CSRF_SECRET
+    type: SecureString
+    note: Random >= 32 bytes base64url, distinct from JWT_ACCESS_SECRET
+  - name: /storefront/<env>/COOKIE_SECURE
+    type: String
+    example: 'true'
+  - name: /storefront/<env>/TRUST_PROXY
+    type: String
+    example: '1'
+  - name: /storefront/<env>/CORS_ORIGINS
+    type: String
+    example: https://<frontend-domain>
+  - name: /storefront/<env>/REDIS_URL
+    type: String
+    example: redis://redis:6379
+  - name: /storefront/<env>/PAYMENT_PROVIDER
+    type: String
+    example: stripe
+  - name: /storefront/<env>/STRIPE_SECRET_KEY
+    type: SecureString
+    note: Test mode key (sk_test_*) only per OD-03
+  - name: /storefront/<env>/STRIPE_WEBHOOK_SECRET
+    type: SecureString
+    note: whsec_* signing secret
+  - name: /storefront/<env>/S3_BUCKET
+    type: String
+    note: Phase 3+
+  - name: /storefront/<env>/CLOUDFRONT_DOMAIN
+    type: String
+    note: Phase 3+
+
+migration_job_only_never_in_api_container:
+  - name: /storefront/<env>/MIGRATION_DATABASE_URL
+    type: SecureString
+    note: Connects as migrator (member of storefront_owner); never injected into API or worker

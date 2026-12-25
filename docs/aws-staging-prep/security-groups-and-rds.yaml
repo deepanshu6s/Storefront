@@ -1,0 +1,46 @@
+# StoreFront — Security Groups, RDS TLS & Cost Guard Specification (Design Only)
+
+security_groups:
+  ec2_app_sg:
+    description: Single-EC2 portfolio host (Nginx + API + Worker + Dockerized Redis)
+    ingress:
+      - protocol: tcp
+        port: 80
+        cidr: 0.0.0.0/0
+        purpose: ACME HTTP-01 challenge + HTTPS redirect
+      - protocol: tcp
+        port: 443
+        cidr: 0.0.0.0/0
+        purpose: Public HTTPS traffic terminated by Nginx
+    ssh_policy: Prefer AWS SSM Session Manager (AmazonSSMManagedInstanceCore); keep port 22 closed
+    nat_gateway: false # Avoid ~$32/mo baseline cost
+
+  rds_postgres_sg:
+    description: Private RDS PostgreSQL 18 (PubliclyAccessible=false)
+    ingress:
+      - protocol: tcp
+        port: 5432
+        source_security_group: ec2_app_sg
+        purpose: Encrypted PostgreSQL connections from EC2 API/Worker/Migrator only
+
+rds_configuration:
+  engine: postgres
+  engine_version: '18.7'
+  publicly_accessible: false
+  tls:
+    required: true
+    reject_unauthorized: true
+    ca_bundle_env: DB_SSL_CA_PATH=/etc/ssl/certs/global-bundle.pem
+  pool_caps:
+    api_pool_max: 15
+    worker_pool_max: 5
+    statement_timeout_ms: 10000
+  roles:
+    owner: storefront_owner (NOLOGIN)
+    migrator: migrator (MIGRATION_DATABASE_URL, never mounted into API/worker)
+    runtime: app_user (DATABASE_URL, NOINHERIT, non-owner)
+
+cost_guard:
+  budget_alert_usd_monthly: 5-10
+  requires_explicit_owner_approval: true
+  single_ec2_ha_disclaimer: Cost-controlled portfolio deployment; not HA or fault-tolerant

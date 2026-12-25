@@ -1,0 +1,31 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadStoreFrontSSMParameters",
+      "Effect": "Allow",
+      "Action": ["ssm:GetParametersByPath", "ssm:GetParameter"],
+      "Resource": "arn:aws:ssm:<AWS_REGION>:<AWS_ACCOUNT_ID>:parameter/storefront/<ENV>/*"
+    },
+    {
+      "Sid": "S3QuarantineAndPublishedMediaAccess",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"],
+      "Resource": [
+        "arn:aws:s3:::<STOREFRONT_MEDIA_BUCKET>/quarantine/*",
+        "arn:aws:s3:::<STOREFRONT_MEDIA_BUCKET>/published/*"
+      ]
+    },
+    {
+      "Sid": "S3ListOwnPrefixesOnly",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": "arn:aws:s3:::<STOREFRONT_MEDIA_BUCKET>",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["quarantine/*", "published/*"]
+        }
+      }
+    }
+  ]
+}

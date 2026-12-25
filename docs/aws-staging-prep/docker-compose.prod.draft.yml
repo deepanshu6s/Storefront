@@ -1,0 +1,67 @@
+# Draft single-EC2 portfolio production Compose (DOC-09 §2, OD-07, OD-10, OD-13)
+# DO NOT deploy without explicit Project Owner authorization.
+
+services:
+  nginx:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./nginx-edge.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    depends_on:
+      - api
+      - client
+
+  client:
+    image: <ECR_OR_REGISTRY>/storefront-client:<SHA>
+    restart: unless-stopped
+    user: nginx
+
+  api:
+    image: <ECR_OR_REGISTRY>/storefront-server:<SHA>
+    restart: unless-stopped
+    user: node
+    env_file:
+      - /etc/storefront/runtime.env # chmod 600; DATABASE_URL uses app_user; NO MIGRATION_DATABASE_URL
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: '3000'
+      TRUST_PROXY: '1'
+      COOKIE_SECURE: 'true'
+      DB_POOL_MAX: '15'
+      DB_STATEMENT_TIMEOUT_MS: '10000'
+      DB_SSL_CA_PATH: /etc/ssl/certs/global-bundle.pem
+    depends_on:
+      - redis
+
+  worker:
+    image: <ECR_OR_REGISTRY>/storefront-server:<SHA>
+    restart: unless-stopped
+    user: node
+    command: ['node', 'dist/worker.js']
+    env_file:
+      - /etc/storefront/runtime.env # chmod 600; DATABASE_URL uses app_user; NO MIGRATION_DATABASE_URL
+    environment:
+      NODE_ENV: production
+      DB_WORKER_POOL_MAX: '5'
+      DB_STATEMENT_TIMEOUT_MS: '10000'
+      DB_SSL_CA_PATH: /etc/ssl/certs/global-bundle.pem
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    mem_limit: 512m
+    command:
+      - redis-server
+      - --save
+      - ''
+      - --appendonly
+      - 'no'
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru

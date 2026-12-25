@@ -91,7 +91,17 @@ docker stats --no-stream storefront-postgres-1 storefront-redis-1
 
 ---
 
-## 5. Local Connection Settings
+## 5. Local Connection Settings (3-Identity Role Separation — `OD-10`)
+
+After starting PostgreSQL 18 on an existing or fresh volume, configure strong local-only `MIGRATOR_PASSWORD`, `APP_USER_PASSWORD`, `JWT_ACCESS_SECRET`, and `CSRF_SECRET` values in `.env` (never commit `.env`), then initialize/upgrade roles non-destructively and run migrations:
+
+```bash
+npm run db:init-roles --workspace=server         # Idempotent: creates storefront_owner, migrator, app_user
+npm run db:preflight:phase2 --workspace=server   # Read-only Phase 2 preflight (13 checks)
+npm run migrate:up --workspace=server            # Runs as migrator -> SET ROLE storefront_owner via MIGRATION_DATABASE_URL
+```
+
+The API and worker connect strictly via `DATABASE_URL` (`app_user`, non-owner, `NOINHERIT`). Never pass `MIGRATION_DATABASE_URL` to the API or worker.
 
 All ports bind exclusively to loopback (`127.0.0.1`). Exact variable names from [.env.example](.env.example) and [compose.yaml](compose.yaml):
 

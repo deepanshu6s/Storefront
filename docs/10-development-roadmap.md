@@ -31,7 +31,7 @@ Each phase is a self-contained engineering milestone with explicit prerequisites
 - **Tests:** Healthcheck integration tests (including Redis-down degraded `/health/ready`), DB constraint tests (`on_hand >= 0`, `reserved <= on_hand`, composite ownership FKs).
 - **Acceptance Criteria:** Local dev services start cleanly under **Option A** (native PostgreSQL 18 + local/WSL2 Redis on `5.89 GB` Windows 10) or **Option B/C** (`docker compose` on Fedora / ≥ 8 GB host); `node-pg-migrate` applies & rolls back cleanly; GitHub Actions `ci.yml` passes on Linux (`ubuntu-latest`) including `docker-compose.test.yml` integration suite and `node:24-slim` build. *(Docker Desktop on the owner's 5.89 GB Windows 10 Home host is explicitly NOT a Phase 1 gate.)*
 
-### Phase 2: Auth, RBAC, Users, Vendor Onboarding & AWS Staging Prep *(Planned — Not Yet Started)*
+### Phase 2: Auth, RBAC, Users, Vendor Onboarding & AWS Staging Prep *(Implemented — Pending Live PG/Docker/CI Verification)*
 - **Prerequisites:** Phase 1 complete (`0a66bc0` baseline) and Phase 2 decision lock approved (`OD-09`–`OD-13`).
 - **7-Milestone Implementation Contract:**
   1. **M1 — Decision Lock, Docs & Dependency Plan:** Locked `OD-09`–`OD-13`; install Phase 2 packages (`jose`, `cookie-parser` + `@types/cookie-parser`, `express-rate-limit`, `react-router-dom`) when implementation starts.
