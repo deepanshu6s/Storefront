@@ -8,7 +8,8 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY server/package.json ./server/
 COPY client/package.json ./client/
 
-RUN npm ci --workspace=server
+# Include root workspace devDependencies (typescript) required by `tsc -p tsconfig.build.json`.
+RUN npm ci --workspace=server --include-workspace-root
 
 COPY server ./server
 RUN npm run build --workspace=server

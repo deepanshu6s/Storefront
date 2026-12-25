@@ -7,7 +7,8 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY client/package.json ./client/
 COPY server/package.json ./server/
 
-RUN npm ci --workspace=client
+# Include root workspace devDependencies (typescript) required by `tsc --noEmit -p tsconfig.json`.
+RUN npm ci --workspace=client --include-workspace-root
 
 COPY client ./client
 RUN npm run build --workspace=client
