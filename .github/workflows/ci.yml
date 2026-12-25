@@ -26,7 +26,15 @@ jobs:
       POSTGRES_DB: storefront_test
       POSTGRES_USER: storefront_test
       POSTGRES_PASSWORD: storefront_ci_ephemeral
-      DATABASE_URL: postgresql://storefront_test:storefront_ci_ephemeral@127.0.0.1:5433/storefront_test
+      MIGRATOR_USER: migrator
+      MIGRATOR_PASSWORD: storefront_ci_migrator_ephemeral
+      APP_USER: app_user
+      APP_USER_PASSWORD: storefront_ci_app_ephemeral
+      BOOTSTRAP_DATABASE_URL: postgresql://storefront_test:storefront_ci_ephemeral@127.0.0.1:5433/storefront_test
+      MIGRATION_DATABASE_URL: postgresql://migrator:storefront_ci_migrator_ephemeral@127.0.0.1:5433/storefront_test
+      DATABASE_URL: postgresql://app_user:storefront_ci_app_ephemeral@127.0.0.1:5433/storefront_test
+      JWT_ACCESS_SECRET: ci_ephemeral_jwt_secret_for_automated_tests_only_32bytes_min
+      CSRF_SECRET: ci_ephemeral_csrf_secret_for_automated_tests_only_32bytes_min
       REDIS_URL: redis://127.0.0.1:6380
       REDIS_ENABLED: 'true'
 
@@ -57,18 +65,23 @@ jobs:
       - name: Unit tests (server & client)
         run: npm run test:unit
 
-      - name: Start ephemeral PostgreSQL 18 & Redis 7.4
+      - name: Start ephemeral PostgreSQL 18 & Redis 7.4 (3-identity roles)
         env:
           TEST_POSTGRES_PASSWORD: storefront_ci_ephemeral
+          TEST_MIGRATOR_PASSWORD: storefront_ci_migrator_ephemeral
+          TEST_APP_USER_PASSWORD: storefront_ci_app_ephemeral
         run: docker compose -f docker-compose.test.yml up -d --wait
 
-      - name: Verify database migrations (up -> down -> up)
+      - name: Verify idempotent role setup & Phase 1+2 migrations (preflight -> up -> down -> up)
         run: |
+          npm run db:init-roles --workspace=server
           npm run migrate:up --workspace=server
+          npm run db:preflight:phase2 --workspace=server
           npm run migrate:down --workspace=server
+          npm run db:preflight:phase2 --workspace=server
           npm run migrate:up --workspace=server
 
-      - name: Integration tests (PostgreSQL 18 & Redis 7.4)
+      - name: Integration tests as least-privilege app_user (PostgreSQL 18 & Redis 7.4)
         run: npm run test:integration
 
       - name: Build server and client bundles

@@ -1,13 +1,15 @@
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runner } from 'node-pg-migrate';
+import pg from 'pg';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const serverDir = resolve(__dirname, '..');
 const repoRootEnv = resolve(serverDir, '../.env');
 
 function loadEnvIfPresent() {
+  if (process.env.NODE_ENV === 'production') return;
   if (!existsSync(repoRootEnv)) return;
   const content = readFileSync(repoRootEnv, 'utf8');
   for (const rawLine of content.split(/\r?\n/)) {
@@ -30,38 +32,129 @@ function loadEnvIfPresent() {
 
 loadEnvIfPresent();
 
-if (!process.env.DATABASE_URL) {
-  const password = process.env.POSTGRES_PASSWORD;
-  if (!password) {
-    console.error(
-      'Error: Set DATABASE_URL or POSTGRES_PASSWORD in environment/.env before running migrations.',
+function normalizeDbIdentity(rawUrl) {
+  const u = new URL(rawUrl);
+  return {
+    username: decodeURIComponent(u.username),
+    host: u.hostname.toLowerCase(),
+    port: u.port || '5432',
+    db: decodeURIComponent(u.pathname.replace(/^\//, '')),
+  };
+}
+
+function resolveMigrationDatabaseUrl() {
+  // OD-10: Migrations use MIGRATION_DATABASE_URL (migrator), NEVER app_user DATABASE_URL.
+  const migrationUrl = process.env.MIGRATION_DATABASE_URL?.trim();
+  if (!migrationUrl) {
+    throw new Error(
+      'Error: Set MIGRATION_DATABASE_URL (migrator credentials) before running migrations. Runtime DATABASE_URL (app_user) is intentionally rejected.',
     );
-    process.exit(1);
   }
-  const host = process.env.POSTGRES_HOST ?? '127.0.0.1';
-  const port = process.env.POSTGRES_PORT ?? '5432';
-  const db = encodeURIComponent(process.env.POSTGRES_DB ?? 'storefront');
-  const user = encodeURIComponent(process.env.POSTGRES_USER ?? 'storefront');
-  process.env.DATABASE_URL = `postgresql://${user}:${encodeURIComponent(password)}@${host}:${port}/${db}`;
+  const runtimeUrl = process.env.DATABASE_URL?.trim();
+  if (runtimeUrl) {
+    const mId = normalizeDbIdentity(migrationUrl);
+    const rId = normalizeDbIdentity(runtimeUrl);
+    if (
+      mId.username === rId.username &&
+      mId.host === rId.host &&
+      mId.port === rId.port &&
+      mId.db === rId.db
+    ) {
+      throw new Error(
+        'Error: MIGRATION_DATABASE_URL must use a distinct database role from runtime DATABASE_URL (OD-10).',
+      );
+    }
+  }
+  return migrationUrl;
 }
 
 const command = process.argv[2] ?? 'up';
-const extraArgs = process.argv.slice(3);
+if (!['up', 'down', 'status'].includes(command)) {
+  process.stderr.write(
+    `Error: Unsupported migrate command "${command}". Use up, down, or status.\n`,
+  );
+  process.exit(1);
+}
 
-// Support `status` neatly via node-pg-migrate list
-const migrateArgs =
-  command === 'status'
-    ? ['--migrations-dir', 'migrations', '--check-order', 'up', '--dry-run', ...extraArgs]
-    : [command, '--migrations-dir', 'migrations', ...extraArgs];
+const ownerRole = process.env.DB_OWNER_ROLE?.trim() || 'storefront_owner';
+const runtimeRole = process.env.APP_USER?.trim() || 'app_user';
+const ssl = process.env.DB_SSL_CA_PATH?.trim()
+  ? { rejectUnauthorized: true, ca: readFileSync(process.env.DB_SSL_CA_PATH.trim(), 'utf8') }
+  : undefined;
 
-const binPath = resolve(serverDir, '../node_modules/node-pg-migrate/bin/node-pg-migrate.js');
-const fallbackBin = resolve(serverDir, 'node_modules/node-pg-migrate/bin/node-pg-migrate.js');
-const resolvedBin = existsSync(binPath) ? binPath : fallbackBin;
-
-const result = spawnSync(process.execPath, [resolvedBin, ...migrateArgs], {
-  cwd: serverDir,
-  stdio: 'inherit',
-  env: process.env,
+const client = new pg.Client({
+  connectionString: resolveMigrationDatabaseUrl(),
+  ...(ssl ? { ssl } : {}),
 });
 
-process.exit(result.status ?? 1);
+async function main() {
+  await client.connect();
+  try {
+    if (!/^[a-z_][a-z0-9_]*$/.test(ownerRole)) {
+      throw new Error(`Invalid DB_OWNER_ROLE identifier: "${ownerRole}"`);
+    }
+    if (!/^[a-z_][a-z0-9_]*$/.test(runtimeRole)) {
+      throw new Error(`Invalid APP_USER identifier: "${runtimeRole}"`);
+    }
+
+    // Execute SET ROLE on the exact single pg.Client passed into node-pg-migrate runner()
+    // so every created table, index, trigger, and pgmigrations row belongs to storefront_owner.
+    const roleCheck = await client.query(
+      `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AS exists`,
+      [ownerRole],
+    );
+    if (!roleCheck.rows[0]?.exists) {
+      throw new Error(
+        `Required schema-owner role "${ownerRole}" does not exist. Run npm run db:init-roles first.`,
+      );
+    }
+    await client.query(`SET ROLE "${ownerRole}"`);
+    const who = await client.query(`SELECT current_user, session_user`);
+    if (who.rows[0]?.current_user !== ownerRole) {
+      throw new Error(
+        `Expected current_user="${ownerRole}" after SET ROLE, got "${who.rows[0]?.current_user}"`,
+      );
+    }
+
+    const direction = command === 'down' ? 'down' : 'up';
+    const dryRun = command === 'status';
+    const count = command === 'down' ? 1 : undefined;
+
+    await runner({
+      dbClient: client,
+      dir: resolve(serverDir, 'migrations'),
+      migrationsTable: 'pgmigrations',
+      direction,
+      dryRun,
+      checkOrder: true,
+      singleTransaction: true,
+      ...(count !== undefined ? { count } : {}),
+    });
+
+    // DB-01: Prevent default-privilege leak on pgmigrations & its sequence for app_user.
+    await client.query(`
+      DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'pgmigrations') THEN
+          EXECUTE 'REVOKE ALL ON TABLE public.pgmigrations FROM PUBLIC';
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${runtimeRole}') THEN
+            EXECUTE 'REVOKE ALL ON TABLE public.pgmigrations FROM "${runtimeRole}"';
+          END IF;
+        END IF;
+        IF EXISTS (SELECT 1 FROM pg_sequences WHERE schemaname = 'public' AND sequencename = 'pgmigrations_id_seq') THEN
+          EXECUTE 'REVOKE ALL ON SEQUENCE public.pgmigrations_id_seq FROM PUBLIC';
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${runtimeRole}') THEN
+            EXECUTE 'REVOKE ALL ON SEQUENCE public.pgmigrations_id_seq FROM "${runtimeRole}"';
+          END IF;
+        END IF;
+      END $$;
+    `);
+  } finally {
+    await client.end();
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(`Migration failed: ${err instanceof Error ? err.message : String(err)}\n`);
+  process.exit(1);
+});

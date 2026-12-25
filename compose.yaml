@@ -25,11 +25,17 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-storefront}
       POSTGRES_USER: ${POSTGRES_USER:-storefront}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting postgres}
+      # Optional on fresh DB init; for existing volumes run `npm run db:init-roles --workspace=server`.
+      MIGRATOR_USER: ${MIGRATOR_USER:-migrator}
+      MIGRATOR_PASSWORD: ${MIGRATOR_PASSWORD:-}
+      APP_USER: ${APP_USER:-app_user}
+      APP_USER_PASSWORD: ${APP_USER_PASSWORD:-}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       # PostgreSQL 18+ official image mounts /var/lib/postgresql (PGDATA defaults to /var/lib/postgresql/18/docker)
       - postgres_data:/var/lib/postgresql
+      - ./server/scripts/docker-init-roles.sh:/docker-entrypoint-initdb.d/10-init-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s

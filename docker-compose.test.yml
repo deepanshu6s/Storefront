@@ -1,5 +1,5 @@
-# StoreFront — Ephemeral CI / Integration Test Stack (DOC-09 §2)
-# Uses tmpfs and non-conflicting host ports (5433 / 6380) so local dev volumes are untouched.
+# StoreFront — Ephemeral CI / Integration Test Stack (DOC-09 §2, OD-10)
+# Uses tmpfs, 3-identity role separation, and non-conflicting host ports (5433 / 6380).
 
 name: storefront-test
 
@@ -10,10 +10,16 @@ services:
       POSTGRES_DB: storefront_test
       POSTGRES_USER: storefront_test
       POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:-storefront_test_only}
+      MIGRATOR_USER: migrator
+      MIGRATOR_PASSWORD: ${TEST_MIGRATOR_PASSWORD:-storefront_test_migrator_only}
+      APP_USER: app_user
+      APP_USER_PASSWORD: ${TEST_APP_USER_PASSWORD:-storefront_test_app_only}
     ports:
       - '127.0.0.1:5433:5432'
     tmpfs:
       - /var/lib/postgresql:size=512m
+    volumes:
+      - ./server/scripts/docker-init-roles.sh:/docker-entrypoint-initdb.d/10-init-roles.sh:ro
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U storefront_test -d storefront_test']
       interval: 5s
