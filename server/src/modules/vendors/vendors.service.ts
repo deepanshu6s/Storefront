@@ -126,11 +126,24 @@ export function createVendorsService(pool: Pool) {
           ? (err as { code?: string }).code
           : undefined;
       if (pgCode === '23505') {
-        throw new AppError(
-          409,
-          'APPLICATION_ALREADY_PENDING',
-          'You already have a pending or approved vendor application.',
-        );
+        const constraint =
+          typeof err === 'object' && err !== null && 'constraint' in err
+            ? (err as { constraint?: string }).constraint
+            : undefined;
+        if (constraint === 'uq_vendor_applications_approved_user') {
+          throw new AppError(
+            409,
+            'ALREADY_VENDOR',
+            'You already have an approved vendor application.',
+          );
+        }
+        if (constraint === 'uq_vendor_applications_pending_user') {
+          throw new AppError(
+            409,
+            'APPLICATION_ALREADY_PENDING',
+            'You already have a pending vendor application.',
+          );
+        }
       }
       throw err;
     }

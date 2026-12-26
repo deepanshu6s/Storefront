@@ -76,6 +76,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const startEpoch = sessionEpochRef.current;
 
     const promise = withCrossTabRefreshLock(async (signal) => {
+      if (sessionEpochRef.current !== startEpoch) {
+        return null;
+      }
       try {
         const res = await rawApiRequest<AuthSessionPayload>('/auth/refresh', {
           method: 'POST',

@@ -69,8 +69,6 @@ async function insertStoreWithUniqueSlug(
       await client.query('RELEASE SAVEPOINT sp_insert_store_slug');
       return res.rows[0]!;
     } catch (err) {
-      await client.query('ROLLBACK TO SAVEPOINT sp_insert_store_slug');
-      await client.query('RELEASE SAVEPOINT sp_insert_store_slug');
       const pgCode =
         typeof err === 'object' && err !== null && 'code' in err
           ? (err as { code?: string }).code
@@ -79,8 +77,21 @@ async function insertStoreWithUniqueSlug(
         typeof err === 'object' && err !== null && 'constraint' in err
           ? (err as { constraint?: string }).constraint
           : undefined;
-      if (pgCode === '23505' && constraint !== 'stores_owner_user_id_key') {
+      if (
+        pgCode === '23505' &&
+        (constraint === 'uq_stores_slug_lower' || constraint === 'stores_slug_key')
+      ) {
+        await client.query('ROLLBACK TO SAVEPOINT sp_insert_store_slug');
+        await client.query('RELEASE SAVEPOINT sp_insert_store_slug');
         continue;
+      }
+      if (typeof pgCode === 'string' && pgCode.length === 5) {
+        try {
+          await client.query('ROLLBACK TO SAVEPOINT sp_insert_store_slug');
+          await client.query('RELEASE SAVEPOINT sp_insert_store_slug');
+        } catch {
+          // Preserve original error if transaction/connection is already aborted.
+        }
       }
       throw err;
     }

@@ -4,7 +4,6 @@ import {
   INDIAN_PIN_REGEX,
   isValidIndianStateCode,
 } from '../../shared/indianStates.js';
-import { PASSWORD_MAX_UTF8_BYTES, PASSWORD_MIN_CODE_POINTS } from '../auth/password.js';
 
 export const uuidParamSchema = z.object({
   id: z.string().uuid(),
@@ -17,8 +16,8 @@ export const sessionIdParamSchema = z.object({
 export const updateProfileBodySchema = z
   .strictObject({
     fullName: z.string().trim().min(1).max(120).optional(),
-    currentPassword: z.string().min(1).max(PASSWORD_MAX_UTF8_BYTES).optional(),
-    newPassword: z.string().min(PASSWORD_MIN_CODE_POINTS).max(PASSWORD_MAX_UTF8_BYTES).optional(),
+    currentPassword: z.string().min(1).max(2048).optional(),
+    newPassword: z.string().max(2048).optional(),
   })
   .refine(
     (data) => data.fullName !== undefined || data.newPassword !== undefined,

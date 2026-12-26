@@ -154,10 +154,17 @@ export function createUsersService(pool: Pool) {
 
   async function revokeSession(userId: string, sessionId: string): Promise<void> {
     const found = await withTransaction(pool, async (client) => {
-      const familyId = await findOwnedSessionFamily(client, sessionId, userId);
+      // Match refresh()'s lock order: non-locking lookup -> family advisory lock -> ownership check -> revoke.
+      const lookup = await client.query<{ family_id: string }>(
+        `SELECT family_id FROM refresh_tokens WHERE id = $1 AND user_id = $2`,
+        [sessionId, userId],
+      );
+      const familyId = lookup.rows[0]?.family_id;
       if (!familyId) return false;
       await lockRefreshTokenFamily(client, familyId);
-      await revokeFamily(client, familyId, 'SESSION_REVOKED');
+      const verifiedFamilyId = await findOwnedSessionFamily(client, sessionId, userId);
+      if (!verifiedFamilyId) return false;
+      await revokeFamily(client, verifiedFamilyId, 'SESSION_REVOKED');
       return true;
     });
     if (!found) {

@@ -1,4 +1,5 @@
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { AppError } from '../../middleware/errorHandler.js';
 import { isBlockedPassword } from '../../shared/passwordBlocklist.js';
 
 /**
@@ -100,7 +101,11 @@ async function acquireScryptSlot(): Promise<void> {
     return;
   }
   if (scryptWaiters.length >= MAX_SCRYPT_QUEUE) {
-    throw new Error('SCRYPT_OVERLOADED');
+    throw new AppError(
+      503,
+      'AUTH_SERVICE_BUSY',
+      'Authentication service is temporarily busy. Please try again.',
+    );
   }
   await new Promise<void>((resolve) => {
     scryptWaiters.push(() => {
@@ -222,17 +227,18 @@ export async function verifyPassword(
   return { valid, needsRehash };
 }
 
-let dummyHashPromise: Promise<string> | null = null;
+let cachedDummyHash: string | null = null;
 
 /**
- * Generates a per-process random dummy hash lazily so unknown-email logins perform
- * comparable async scrypt work to known-email logins (account enumeration defense).
+ * Generates a per-process random syntactically valid scrypt hash (without running scrypt twice)
+ * so unknown-email logins perform exactly one comparable async scrypt work unit even on cold start.
  */
 export async function verifyAgainstDummy(raw: string): Promise<void> {
-  if (!dummyHashPromise) {
-    const ephemeral = randomBytes(24).toString('base64url');
-    dummyHashPromise = hashPassword(ephemeral);
+  if (!cachedDummyHash) {
+    const profile = CURRENT_SCRYPT_PROFILE;
+    const salt = randomBytes(profile.saltLen);
+    const derivedKey = randomBytes(profile.keyLen);
+    cachedDummyHash = `$scrypt$v=${profile.version}$N=${profile.N},r=${profile.r},p=${profile.p}$${salt.toString('base64url')}$${derivedKey.toString('base64url')}`;
   }
-  const dummyHash = await dummyHashPromise;
-  await verifyPassword(raw, dummyHash);
+  await verifyPassword(raw, cachedDummyHash);
 }

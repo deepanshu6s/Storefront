@@ -242,11 +242,14 @@ export function parseEnv(input: NodeJS.ProcessEnv = process.env): AppConfig {
 
   // OD-10: Never allow API/worker runtime to share migration role/credentials.
   if (raw.MIGRATION_DATABASE_URL) {
+    const normalizeHost = (host: string): string => {
+      const lower = host.toLowerCase();
+      return lower === 'localhost' || lower === '::1' || lower === '[::1]' ? '127.0.0.1' : lower;
+    };
     const mUrl = new URL(raw.MIGRATION_DATABASE_URL);
     const rUrl = new URL(databaseUrl);
     const sameTarget =
-      mUrl.hostname.toLowerCase().replace('localhost', '127.0.0.1') ===
-        rUrl.hostname.toLowerCase().replace('localhost', '127.0.0.1') &&
+      normalizeHost(mUrl.hostname) === normalizeHost(rUrl.hostname) &&
       (mUrl.port || '5432') === (rUrl.port || '5432') &&
       decodeURIComponent(mUrl.pathname) === decodeURIComponent(rUrl.pathname) &&
       decodeURIComponent(mUrl.username) === decodeURIComponent(rUrl.username);
