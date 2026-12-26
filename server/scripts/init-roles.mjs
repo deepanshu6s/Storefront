@@ -141,6 +141,7 @@ async function main() {
     await client.query(`REVOKE ${quoteIdent(migratorRole)} FROM ${quoteIdent(appUserRole)}`);
 
     // 4. Transfer existing schema public objects (non-destructive upgrade for Phase 1 volumes).
+    await client.query(`CREATE EXTENSION IF NOT EXISTS pgcrypto`);
     await client.query(`REVOKE CREATE ON SCHEMA public FROM PUBLIC`);
     await client.query(`GRANT USAGE, CREATE ON SCHEMA public TO ${quoteIdent(ownerRole)}`);
     await client.query(`GRANT USAGE ON SCHEMA public TO ${quoteIdent(migratorRole)}`);
@@ -173,7 +174,12 @@ async function main() {
       FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
       WHERE n.nspname = 'public' AND p.prokind = 'f'
-        AND p.proname IN ('set_updated_at', 'prevent_append_only_mutation')
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_depend d
+          WHERE d.classid = 'pg_proc'::regclass
+            AND d.objid = p.oid
+            AND d.deptype = 'e'
+        )
     `);
     for (const row of funcsRes.rows) {
       await client.query(

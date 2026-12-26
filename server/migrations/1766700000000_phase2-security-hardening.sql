@@ -18,7 +18,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM stores GROUP BY LOWER(slug) HAVING COUNT(*) > 1) THEN
     RAISE EXCEPTION 'Preflight failed: case-insensitive stores.slug collision exists';
   END IF;
-  IF EXISTS (SELECT 1 FROM stores WHERE slug <> LOWER(slug) OR BTRIM(slug) = '') THEN
+  IF EXISTS (SELECT 1 FROM stores WHERE slug <> LOWER(BTRIM(slug)) OR BTRIM(slug) = '') THEN
     RAISE EXCEPTION 'Preflight failed: unnormalized stores.slug row exists';
   END IF;
   IF EXISTS (
@@ -34,6 +34,7 @@ BEGIN
     SELECT 1 FROM refresh_tokens WHERE replaced_by_token_id = id
        OR (replaced_by_token_id IS NOT NULL AND revoked_at IS NULL)
        OR expires_at <= created_at
+       OR (revoked_at IS NOT NULL AND revoked_at < created_at)
   ) THEN
     RAISE EXCEPTION 'Preflight failed: invalid refresh_tokens rotation/expiry row exists';
   END IF;
@@ -217,8 +218,51 @@ END
 $$;
 
 -- Down Migration
--- Safe non-destructive rollback: removes ONLY newly added triggers, indexes, constraints, and columns.
+-- Safe non-destructive rollback: refuses to drop Phase 2 audit attribution or revocation
+-- reason columns if ANY populated metadata exists, preventing silent loss of audit history.
+-- When unpopulated, removes ONLY newly added triggers, indexes, constraints, and columns.
 -- Never drops existing Phase 1 tables or deletes audit history / business records.
+
+DO $$
+DECLARE
+  v_audit_meta_count BIGINT;
+  v_revoked_reason_count BIGINT;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'audit_logs' AND column_name = 'actor_type'
+  ) THEN
+    SELECT COUNT(*)::BIGINT INTO v_audit_meta_count
+    FROM audit_logs
+    WHERE actor_type <> 'USER'
+       OR operator_identifier IS NOT NULL
+       OR authorized_by IS NOT NULL
+       OR reason IS NOT NULL
+       OR request_id IS NOT NULL;
+
+    IF v_audit_meta_count > 0 THEN
+      RAISE EXCEPTION
+        'Rollback aborted: audit_logs contains % row(s) with populated Phase 2 attribution metadata. Archive/export before rolling back.',
+        v_audit_meta_count;
+    END IF;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'refresh_tokens' AND column_name = 'revoked_reason'
+  ) THEN
+    SELECT COUNT(*)::BIGINT INTO v_revoked_reason_count
+    FROM refresh_tokens
+    WHERE revoked_reason IS NOT NULL;
+
+    IF v_revoked_reason_count > 0 THEN
+      RAISE EXCEPTION
+        'Rollback aborted: refresh_tokens contains % row(s) with populated revoked_reason metadata. Archive/export before rolling back.',
+        v_revoked_reason_count;
+    END IF;
+  END IF;
+END
+$$;
 
 DROP TRIGGER IF EXISTS trg_audit_logs_no_truncate ON audit_logs;
 DROP TRIGGER IF EXISTS trg_audit_logs_append_only ON audit_logs;

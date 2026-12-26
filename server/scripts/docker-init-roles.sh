@@ -39,6 +39,10 @@ SELECT format('GRANT USAGE, CREATE ON SCHEMA public TO %I', :'owner_role')\gexec
 SELECT format('GRANT USAGE ON SCHEMA public TO %I', :'migrator_role')\gexec
 SELECT format('GRANT USAGE ON SCHEMA public TO %I', :'app_role')\gexec
 
+-- Pre-create pgcrypto as bootstrap admin so non-superuser storefront_owner does not need
+-- database-level CREATE privilege when running initial-schema.sql.
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC', :'owner_role')\gexec
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %I', :'owner_role', :'app_role')\gexec
 SELECT format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %I', :'owner_role', :'app_role')\gexec

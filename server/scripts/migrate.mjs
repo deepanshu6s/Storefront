@@ -32,11 +32,19 @@ function loadEnvIfPresent() {
 
 loadEnvIfPresent();
 
+function normalizeHost(hostname) {
+  const lower = hostname.toLowerCase();
+  if (lower === 'localhost' || lower === '::1' || lower === '[::1]') {
+    return '127.0.0.1';
+  }
+  return lower;
+}
+
 function normalizeDbIdentity(rawUrl) {
   const u = new URL(rawUrl);
   return {
     username: decodeURIComponent(u.username),
-    host: u.hostname.toLowerCase(),
+    host: normalizeHost(u.hostname),
     port: u.port || '5432',
     db: decodeURIComponent(u.pathname.replace(/^\//, '')),
   };
@@ -132,23 +140,36 @@ async function main() {
     });
 
     // DB-01: Prevent default-privilege leak on pgmigrations & its sequence for app_user.
-    await client.query(`
-      DO $$
-      BEGIN
-        IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'pgmigrations') THEN
-          EXECUTE 'REVOKE ALL ON TABLE public.pgmigrations FROM PUBLIC';
-          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${runtimeRole}') THEN
-            EXECUTE 'REVOKE ALL ON TABLE public.pgmigrations FROM "${runtimeRole}"';
-          END IF;
-        END IF;
-        IF EXISTS (SELECT 1 FROM pg_sequences WHERE schemaname = 'public' AND sequencename = 'pgmigrations_id_seq') THEN
-          EXECUTE 'REVOKE ALL ON SEQUENCE public.pgmigrations_id_seq FROM PUBLIC';
-          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${runtimeRole}') THEN
-            EXECUTE 'REVOKE ALL ON SEQUENCE public.pgmigrations_id_seq FROM "${runtimeRole}"';
-          END IF;
-        END IF;
-      END $$;
-    `);
+    // Skip during read-only status dry-runs.
+    if (command !== 'status') {
+      const appRoleExistsRes = await client.query(
+        `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AS exists`,
+        [runtimeRole],
+      );
+      const appRoleExists = Boolean(appRoleExistsRes.rows[0]?.exists);
+
+      const migTableRes = await client.query(
+        `SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = 'pgmigrations') AS exists`,
+      );
+      if (migTableRes.rows[0]?.exists) {
+        await client.query(`REVOKE ALL ON TABLE public.pgmigrations FROM PUBLIC`);
+        if (appRoleExists) {
+          await client.query(`REVOKE ALL ON TABLE public.pgmigrations FROM "${runtimeRole}"`);
+        }
+      }
+
+      const migSeqRes = await client.query(
+        `SELECT EXISTS (SELECT 1 FROM pg_sequences WHERE schemaname = 'public' AND sequencename = 'pgmigrations_id_seq') AS exists`,
+      );
+      if (migSeqRes.rows[0]?.exists) {
+        await client.query(`REVOKE ALL ON SEQUENCE public.pgmigrations_id_seq FROM PUBLIC`);
+        if (appRoleExists) {
+          await client.query(
+            `REVOKE ALL ON SEQUENCE public.pgmigrations_id_seq FROM "${runtimeRole}"`,
+          );
+        }
+      }
+    }
   } finally {
     await client.end();
   }

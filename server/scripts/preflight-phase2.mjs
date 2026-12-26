@@ -30,12 +30,18 @@ function loadEnvIfPresent() {
 
 loadEnvIfPresent();
 
+const usingMigrationUrl = Boolean(process.env.MIGRATION_DATABASE_URL?.trim());
 const connectionString =
   process.env.MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
 if (!connectionString) {
   process.stderr.write(
     'Set MIGRATION_DATABASE_URL (or DATABASE_URL) to run read-only preflight.\n',
   );
+  process.exit(1);
+}
+const ownerRole = process.env.DB_OWNER_ROLE?.trim() || 'storefront_owner';
+if (!/^[a-z_][a-z0-9_]*$/.test(ownerRole)) {
+  process.stderr.write(`Invalid DB_OWNER_ROLE identifier: "${ownerRole}"\n`);
   process.exit(1);
 }
 
@@ -63,7 +69,7 @@ const PREFLIGHT_CHECKS = [
   {
     id: 4,
     name: 'Unnormalized store slugs (uppercase or whitespace)',
-    sql: `SELECT id AS offending_id FROM stores WHERE slug <> LOWER(slug) OR BTRIM(slug) = ''`,
+    sql: `SELECT id AS offending_id FROM stores WHERE slug <> LOWER(BTRIM(slug)) OR BTRIM(slug) = ''`,
   },
   {
     id: 5,
@@ -119,8 +125,8 @@ const PREFLIGHT_CHECKS = [
   },
   {
     id: 12,
-    name: 'refresh_tokens expires_at <= created_at',
-    sql: `SELECT id AS offending_id FROM refresh_tokens WHERE expires_at <= created_at`,
+    name: 'refresh_tokens expires_at <= created_at or revoked_at < created_at',
+    sql: `SELECT id AS offending_id FROM refresh_tokens WHERE expires_at <= created_at OR (revoked_at IS NOT NULL AND revoked_at < created_at)`,
   },
 ];
 
@@ -133,6 +139,17 @@ const client = new pg.Client({ connectionString, ...(ssl ? { ssl } : {}) });
 async function main() {
   await client.connect();
   try {
+    // migrator is NOINHERIT (WITH SET TRUE, INHERIT FALSE, ADMIN FALSE), so assume
+    // storefront_owner explicitly before running read-only preflight SELECTs.
+    if (usingMigrationUrl) {
+      await client.query(`SET ROLE "${ownerRole}"`);
+      const who = await client.query(`SELECT current_user`);
+      if (who.rows[0]?.current_user !== ownerRole) {
+        throw new Error(
+          `Expected current_user="${ownerRole}" after SET ROLE, got "${who.rows[0]?.current_user}"`,
+        );
+      }
+    }
     await client.query('BEGIN READ ONLY');
     let failures = 0;
 
@@ -147,8 +164,18 @@ async function main() {
     const revokedCheck = hasRevokedReason
       ? {
           id: 13,
-          name: 'refresh_tokens revoked_at without revoked_reason',
-          sql: `SELECT id AS offending_id FROM refresh_tokens WHERE revoked_at IS NOT NULL AND revoked_reason IS NULL`,
+          name: 'refresh_tokens revoked_reason enum, pairing, or rotated consistency',
+          sql: `
+            SELECT id AS offending_id FROM refresh_tokens
+            WHERE (revoked_at IS NOT NULL AND revoked_reason IS NULL)
+               OR (revoked_at IS NULL AND revoked_reason IS NOT NULL)
+               OR (replaced_by_token_id IS NOT NULL AND revoked_reason IS DISTINCT FROM 'ROTATED')
+               OR (revoked_reason IS NOT NULL AND revoked_reason NOT IN (
+                 'ROTATED', 'LOGOUT', 'LOGOUT_ALL', 'PASSWORD_CHANGE',
+                 'USER_DEACTIVATED', 'ADMIN_REVOKED', 'SESSION_REVOKED',
+                 'REUSE_DETECTED', 'EXPIRED'
+               ))
+          `,
         }
       : {
           id: 13,

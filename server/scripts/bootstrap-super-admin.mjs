@@ -11,6 +11,8 @@ import pg from 'pg';
  * - Never exposed via HTTP API; never hardcodes emails, passwords, or secrets.
  * - Requires explicit --email, --full-name, --operator, --authorized-by, --reason,
  *   --expected-count, and BOOTSTRAP_ADMIN_PASSWORD env var (validated under OD-09 policy).
+ * - Note: Recovery of an existing email reactivates and grants SUPER_ADMIN without
+ *   overwriting password_hash; rotate compromised passwords separately.
  * - Writes structured OUT_OF_BAND_OPERATOR audit_logs row in the same transaction.
  */
 
@@ -80,11 +82,41 @@ if (!Number.isInteger(expectedCount) || expectedCount < 0) {
   throw new Error('--expected-count must be a non-negative integer.');
 }
 const normalizedPassword = password.normalize('NFC');
-const codePoints = [...normalizedPassword].length;
+const codePoints = Array.from(normalizedPassword).length;
 const byteLength = Buffer.byteLength(normalizedPassword, 'utf8');
 if (codePoints < 15 || byteLength > 512) {
   throw new Error(
     'BOOTSTRAP_ADMIN_PASSWORD must be >= 15 Unicode code points and <= 512 UTF-8 bytes.',
+  );
+}
+const loweredPw = normalizedPassword.toLowerCase();
+const BLOCKED_BOOTSTRAP_PASSWORDS = new Set([
+  '123456789012345',
+  '1234567890123456',
+  'password1234567',
+  'password12345678',
+  'passwordpassword',
+  'correcthorsebatterystaple',
+  'qwertyuiopasdfg',
+  'qwertyuiopasdfgh',
+  'qwertyuiopasdfghjkl',
+  'admin1234567890',
+  'administrator12',
+  'administrator123',
+  'changeme1234567',
+  'changeme12345678',
+  'storefront12345',
+  'storefrontadmin',
+  'storefrontpassword',
+]);
+if (
+  BLOCKED_BOOTSTRAP_PASSWORDS.has(loweredPw) ||
+  /^(.)\1+$/u.test(loweredPw) ||
+  /^(.{2,4})\1{3,}$/u.test(loweredPw) ||
+  /^storefront[0-9!@#$%^&*_-]*$/u.test(loweredPw)
+) {
+  throw new Error(
+    'BOOTSTRAP_ADMIN_PASSWORD is too common or weak (OD-09). Choose a unique passphrase.',
   );
 }
 
@@ -118,6 +150,12 @@ async function main() {
   await client.connect();
   try {
     await client.query(`SET ROLE "${ownerRole}"`);
+    const who = await client.query(`SELECT current_user`);
+    if (who.rows[0]?.current_user !== ownerRole) {
+      throw new Error(
+        `Expected current_user="${ownerRole}" after SET ROLE, got "${who.rows[0]?.current_user}"`,
+      );
+    }
     await client.query('BEGIN');
     await client.query(`SELECT pg_advisory_xact_lock($1)`, [SUPER_ADMIN_LOCK_KEY]);
 
