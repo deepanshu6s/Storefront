@@ -30,7 +30,7 @@ docker buildx version
    cp .env.example .env
    chmod 600 .env
    ```
-2. Open `.env` in your editor and set a local-only `POSTGRES_PASSWORD` (do **not** paste secrets into chat, commits, or shell history). Optionally uncomment and fill `DATABASE_URL` once application code exists.
+2. Open `.env` in your editor and set a local-only `POSTGRES_PASSWORD` (do **not** paste secrets into chat, commits, or shell history). Configure `MIGRATOR_PASSWORD`, `APP_USER_PASSWORD`, `MIGRATION_DATABASE_URL`, and `DATABASE_URL` as described in §5.
 3. Verify `.env` permissions and Git ignore rules **without printing file contents**:
    ```bash
    ls -la .env
@@ -93,15 +93,46 @@ docker stats --no-stream storefront-postgres-1 storefront-redis-1
 
 ## 5. Local Connection Settings (3-Identity Role Separation — `OD-10`)
 
-After starting PostgreSQL 18 on an existing or fresh volume, configure strong local-only `MIGRATOR_PASSWORD`, `APP_USER_PASSWORD`, `JWT_ACCESS_SECRET`, and `CSRF_SECRET` values in `.env` (never commit `.env`), then initialize/upgrade roles non-destructively and run migrations:
+StoreFront separates PostgreSQL access across four distinct responsibilities:
+
+- **Bootstrap administrator (`POSTGRES_USER` / `BOOTSTRAP_DATABASE_URL`):** Used **only** for container initialization, pre-creating `pgcrypto`, and running `npm run db:init-roles --workspace=server`. Never pass to the API, worker, or migrations.
+- **`DB_OWNER_ROLE` (`storefront_owner`, `NOLOGIN`):** Owns all tables, views, sequences, functions, procedures, and `pgmigrations`.
+- **`MIGRATOR_USER` (`migrator`, `MIGRATION_DATABASE_URL`):** Restricted `LOGIN NOINHERIT` role with `SET TRUE, INHERIT FALSE, ADMIN FALSE` membership in `storefront_owner`. Used **only** by `migrate.mjs`, `preflight-phase2.mjs`, and `bootstrap-super-admin.mjs`.
+- **`APP_USER` (`app_user`, `DATABASE_URL`):** Least-privilege `LOGIN NOINHERIT` runtime role with zero privileged memberships (`SELECT, INSERT` only on append-only `audit_logs`, `inventory_movements`, `vendor_ledger_entries`; no access to `pgmigrations`). Used by the API (`server.js`) and worker (`worker.js`).
+
+### Fresh Database vs. Existing Volume Upgrade
+
+1. **Fresh Docker volume:** When `MIGRATOR_PASSWORD` and `APP_USER_PASSWORD` (each >= 12 chars, distinct) are set before first start, `docker-init-roles.sh` initializes roles and pre-creates `pgcrypto` automatically.
+2. **Existing Phase 1 volume upgrade:** Back up the database first (see §8), ensure `MIGRATOR_PASSWORD`, `APP_USER_PASSWORD`, `MIGRATION_DATABASE_URL`, `DATABASE_URL`, `JWT_ACCESS_SECRET`, and `CSRF_SECRET` are set in `.env` (mode `0600`), then run:
 
 ```bash
-npm run db:init-roles --workspace=server         # Idempotent: creates storefront_owner, migrator, app_user
+npm run db:init-roles --workspace=server         # Idempotent: creates/updates roles & transfers ownership
 npm run db:preflight:phase2 --workspace=server   # Read-only Phase 2 preflight (13 checks)
-npm run migrate:up --workspace=server            # Runs as migrator -> SET ROLE storefront_owner via MIGRATION_DATABASE_URL
+npm run migrate:up --workspace=server            # Runs as migrator -> SET ROLE storefront_owner
 ```
 
-The API and worker connect strictly via `DATABASE_URL` (`app_user`, non-owner, `NOINHERIT`). Never pass `MIGRATION_DATABASE_URL` to the API or worker.
+Do **not** run `migrate:down` against your development database after Phase 2 audit metadata has been written (the down migration intentionally aborts if populated audit attribution or `revoked_reason` data exists).
+
+### Running API, Worker, Tests & Playwright E2E
+
+```bash
+npm run build                                    # Build server & client bundles
+npm run dev:server                               # API on http://127.0.0.1:3000 (uses DATABASE_URL=app_user)
+npm run dev:worker --workspace=server            # Worker standby process (uses DATABASE_URL=app_user)
+npm run dev:client                               # Vite SPA on http://127.0.0.1:5173 (proxies /api & /health)
+npm run test:unit                                # Server + client unit tests
+npm run test:integration                         # Live PG 18 (app_user) + Redis 7.4 integration tests
+npm run test:e2e                                 # Playwright multi-tab & axe-core WCAG 2.2 AA suite
+```
+
+All local E2E runs automatically use `/usr/bin/google-chrome` when installed (`CI !== 'true'`); CI installs Playwright Chromium headless shell. Set `E2E_DATABASE_URL` to a disposable test database `app_user` URL (never your normal dev database) and include `http://127.0.0.1:4173` in `CORS_ORIGINS` while API (`:3000`) and built SPA preview (`:4173`) run.
+
+### Production Docker Builds (Sequential on ~5.7 GiB RAM)
+
+```bash
+sudo docker build -f server/Dockerfile -t storefront-server:phase2-final .
+sudo docker build -f client/Dockerfile -t storefront-client:phase2-final .
+```
 
 All ports bind exclusively to loopback (`127.0.0.1`). Exact variable names from [.env.example](.env.example) and [compose.yaml](compose.yaml):
 
@@ -109,9 +140,10 @@ All ports bind exclusively to loopback (`127.0.0.1`). Exact variable names from 
 |---|---|---|---|---|
 | **PostgreSQL 18** | `127.0.0.1` | `POSTGRES_PORT` | `5432` | `postgres:18-alpine` (`mem_limit: 512m`, `shm_size: 128m`) |
 | **PostgreSQL DB** | — | `POSTGRES_DB` | `storefront` | Single source of truth (ACID inventory, orders, payments, ledger) |
-| **PostgreSQL User** | — | `POSTGRES_USER` | `storefront` | Configured at first volume initialization |
-| **PostgreSQL Password** | — | `POSTGRES_PASSWORD` | *(required, blank in template)* | Set locally in `.env` only |
-| **Database URL** | `127.0.0.1` | `DATABASE_URL` | *(commented example)* | Format: `postgresql://storefront:<password>@127.0.0.1:5432/storefront` |
+| **PostgreSQL Bootstrap User** | — | `POSTGRES_USER` | `storefront` | Bootstrap / `db:init-roles` only |
+| **Schema Owner Role** | — | `DB_OWNER_ROLE` | `storefront_owner` | `NOLOGIN` owner of all schema objects |
+| **Migration URL** | `127.0.0.1` | `MIGRATION_DATABASE_URL` | *(commented example)* | `postgresql://migrator:<password>@127.0.0.1:5432/storefront` |
+| **Runtime Database URL** | `127.0.0.1` | `DATABASE_URL` | *(commented example)* | `postgresql://app_user:<password>@127.0.0.1:5432/storefront` |
 | **Redis 7.4** | `127.0.0.1` | `REDIS_PORT` | `6379` | `redis:7.4-alpine` (`mem_limit: 256m`) |
 | **Redis Max Memory** | — | `REDIS_MAXMEMORY` | `128mb` | Local low-RAM default (`256mb` on EC2 per `OD-07`) |
 | **Redis URL** | `127.0.0.1` | `REDIS_URL` | `redis://127.0.0.1:6379` | Disposable cache-only; no password configured for loopback dev |
@@ -212,4 +244,4 @@ When PostgreSQL starts with a new empty volume, it re-initializes `POSTGRES_DB`,
 | `postgres` container fails health check or exits on startup | Run `docker compose logs --tail=100 postgres`. Changing `POSTGRES_USER`/`POSTGRES_PASSWORD` in `.env` after volume creation does **not** alter an existing initialized cluster; update credentials via `psql` or reset only if data is disposable. |
 | PostgreSQL 18 volume error referencing `/var/lib/postgresql/data` | Keep the Compose mount target at `/var/lib/postgresql` (never revert to the PG 17 `/var/lib/postgresql/data` mount). |
 | Container restarted with exit code `137` (OOMKilled) | Host RAM pressure (~5.7 GiB total). Close unused heavy apps or check `docker stats` / `free -h`. |
-| `redis` unreachable from app | Redis is optional (`OD-07`). Check `docker compose ps` and `docker compose logs redis`; catalog reads should gracefully fall back to PostgreSQL when the API is implemented. |
+| `redis` unreachable from app | Redis is optional (`OD-07`). Check `docker compose ps` and `docker compose logs redis`; catalog reads gracefully fall back to PostgreSQL and `/health/ready` reports `degraded`. |

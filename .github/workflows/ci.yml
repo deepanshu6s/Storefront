@@ -96,3 +96,94 @@ jobs:
       - name: Tear down ephemeral test services
         if: always()
         run: docker compose -f docker-compose.test.yml down -v
+
+  e2e:
+    name: Browser E2E (Multi-tab Auth & axe-core WCAG 2.2 AA)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: verify
+
+    env:
+      NODE_ENV: test
+      PORT: '3000'
+      HOST: 127.0.0.1
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: '5433'
+      POSTGRES_DB: storefront_test
+      POSTGRES_USER: storefront_test
+      POSTGRES_PASSWORD: storefront_ci_ephemeral
+      MIGRATOR_USER: migrator
+      MIGRATOR_PASSWORD: storefront_ci_migrator_ephemeral
+      APP_USER: app_user
+      APP_USER_PASSWORD: storefront_ci_app_ephemeral
+      BOOTSTRAP_DATABASE_URL: postgresql://storefront_test:storefront_ci_ephemeral@127.0.0.1:5433/storefront_test
+      MIGRATION_DATABASE_URL: postgresql://migrator:storefront_ci_migrator_ephemeral@127.0.0.1:5433/storefront_test
+      DATABASE_URL: postgresql://app_user:storefront_ci_app_ephemeral@127.0.0.1:5433/storefront_test
+      E2E_DATABASE_URL: postgresql://app_user:storefront_ci_app_ephemeral@127.0.0.1:5433/storefront_test
+      E2E_BASE_URL: http://127.0.0.1:4173
+      CORS_ORIGINS: http://127.0.0.1:4173
+      COOKIE_SECURE: 'false'
+      TRUST_PROXY: 'false'
+      JWT_ACCESS_SECRET: ci_ephemeral_jwt_secret_for_automated_tests_only_32bytes_min
+      CSRF_SECRET: ci_ephemeral_csrf_secret_for_automated_tests_only_32bytes_min
+      REDIS_URL: redis://127.0.0.1:6380
+      REDIS_ENABLED: 'true'
+      LOG_LEVEL: warn
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24 LTS
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium headless shell
+        run: npx playwright install --with-deps chromium
+
+      - name: Build server and client bundles
+        run: npm run build
+
+      - name: Start ephemeral PostgreSQL 18 & Redis 7.4 (3-identity roles)
+        env:
+          TEST_POSTGRES_PASSWORD: storefront_ci_ephemeral
+          TEST_MIGRATOR_PASSWORD: storefront_ci_migrator_ephemeral
+          TEST_APP_USER_PASSWORD: storefront_ci_app_ephemeral
+        run: docker compose -f docker-compose.test.yml up -d --wait
+
+      - name: Initialize roles and run migrations
+        run: |
+          npm run db:init-roles --workspace=server
+          npm run migrate:up --workspace=server
+
+      - name: Run Playwright multi-tab & axe-core E2E suite as app_user
+        run: |
+          BOOTSTRAP_DATABASE_URL="" MIGRATION_DATABASE_URL="" POSTGRES_PASSWORD="" MIGRATOR_PASSWORD="" APP_USER_PASSWORD="" node server/dist/server.js &
+          API_PID=$!
+          BOOTSTRAP_DATABASE_URL="" MIGRATION_DATABASE_URL="" POSTGRES_PASSWORD="" MIGRATOR_PASSWORD="" APP_USER_PASSWORD="" npm run preview --workspace=client &
+          WEB_PID=$!
+          trap 'kill $API_PID $WEB_PID 2>/dev/null || true' EXIT
+          READY=0
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:3000/health/ready >/dev/null && curl -fsS http://127.0.0.1:4173/ >/dev/null; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" -ne 1 ]; then
+            echo "Error: API or client preview failed to become ready in time." >&2
+            exit 1
+          fi
+          npx playwright test
+
+      - name: Tear down ephemeral E2E services
+        if: always()
+        run: docker compose -f docker-compose.test.yml down -v
