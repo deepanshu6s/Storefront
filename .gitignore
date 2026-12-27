@@ -12,9 +12,11 @@ dist/
 build/
 coverage/
 
-# Logs
+# Logs & test artifacts
 *.log
 npm-debug.log*
+test-results/
+playwright-report/
 
 # OS / editor artifacts
 .DS_Store

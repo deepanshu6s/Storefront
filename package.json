@@ -24,12 +24,15 @@
     "test": "npm run test --workspace=server && npm run test --workspace=client",
     "test:unit": "npm run test:unit --workspace=server && npm run test --workspace=client",
     "test:integration": "npm run test:integration --workspace=server",
+    "test:e2e": "playwright test",
     "migrate:up": "npm run migrate:up --workspace=server",
     "migrate:down": "npm run migrate:down --workspace=server",
     "migrate:status": "npm run migrate:status --workspace=server"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "^9.39.0",
+    "@playwright/test": "1.66.1",
     "concurrently": "^9.2.0",
     "cross-env": "^10.1.0",
     "eslint": "^9.39.0",
