@@ -10,6 +10,7 @@ services:
       POSTGRES_DB: storefront_test
       POSTGRES_USER: storefront_test
       POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:-storefront_test_only}
+      DB_OWNER_ROLE: ${DB_OWNER_ROLE:-storefront_owner}
       MIGRATOR_USER: migrator
       MIGRATOR_PASSWORD: ${TEST_MIGRATOR_PASSWORD:-storefront_test_migrator_only}
       APP_USER: app_user

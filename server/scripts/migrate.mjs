@@ -98,11 +98,14 @@ const client = new pg.Client({
 async function main() {
   await client.connect();
   try {
-    if (!/^[a-z_][a-z0-9_]*$/.test(ownerRole)) {
+    if (!/^[a-z_][a-z0-9_]*$/.test(ownerRole) || Buffer.byteLength(ownerRole, 'utf8') > 63) {
       throw new Error(`Invalid DB_OWNER_ROLE identifier: "${ownerRole}"`);
     }
-    if (!/^[a-z_][a-z0-9_]*$/.test(runtimeRole)) {
+    if (!/^[a-z_][a-z0-9_]*$/.test(runtimeRole) || Buffer.byteLength(runtimeRole, 'utf8') > 63) {
       throw new Error(`Invalid APP_USER identifier: "${runtimeRole}"`);
+    }
+    if (ownerRole === runtimeRole) {
+      throw new Error('DB_OWNER_ROLE and APP_USER must be distinct.');
     }
 
     // Execute SET ROLE on the exact single pg.Client passed into node-pg-migrate runner()
@@ -167,6 +170,28 @@ async function main() {
           await client.query(
             `REVOKE ALL ON SEQUENCE public.pgmigrations_id_seq FROM "${runtimeRole}"`,
           );
+        }
+      }
+
+      // DBI-01: Enforce append-only grants for the configured APP_USER (supports custom role names).
+      if (appRoleExists) {
+        for (const appendOnlyTable of [
+          'audit_logs',
+          'inventory_movements',
+          'vendor_ledger_entries',
+        ]) {
+          const tblExists = await client.query(
+            `SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public' AND tablename = $1) AS exists`,
+            [appendOnlyTable],
+          );
+          if (tblExists.rows[0]?.exists) {
+            await client.query(
+              `REVOKE ALL ON TABLE public."${appendOnlyTable}" FROM PUBLIC, "${runtimeRole}"`,
+            );
+            await client.query(
+              `GRANT SELECT, INSERT ON TABLE public."${appendOnlyTable}" TO "${runtimeRole}"`,
+            );
+          }
         }
       }
     }

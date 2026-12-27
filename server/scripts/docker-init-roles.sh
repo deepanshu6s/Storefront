@@ -9,9 +9,41 @@ if [ -z "${MIGRATOR_PASSWORD:-}" ] || [ -z "${APP_USER_PASSWORD:-}" ]; then
   exit 0
 fi
 
-export OWNER_ROLE="storefront_owner"
+# Mirror init-roles.mjs validation: >= 12 chars and distinct credentials.
+if [ "${#MIGRATOR_PASSWORD}" -lt 12 ]; then
+  echo "Error: MIGRATOR_PASSWORD must be at least 12 characters." >&2
+  exit 1
+fi
+if [ "${#APP_USER_PASSWORD}" -lt 12 ]; then
+  echo "Error: APP_USER_PASSWORD must be at least 12 characters." >&2
+  exit 1
+fi
+if [ "${MIGRATOR_PASSWORD}" = "${APP_USER_PASSWORD}" ]; then
+  echo "Error: MIGRATOR_PASSWORD and APP_USER_PASSWORD must be distinct." >&2
+  exit 1
+fi
+
+export OWNER_ROLE="${DB_OWNER_ROLE:-storefront_owner}"
 export MIGRATOR_ROLE="${MIGRATOR_USER:-migrator}"
 export APP_ROLE="${APP_USER:-app_user}"
+
+for ident in "$OWNER_ROLE" "$MIGRATOR_ROLE" "$APP_ROLE"; do
+  if [ "${#ident}" -gt 63 ]; then
+    echo "Error: PostgreSQL identifier exceeds 63 bytes: \"$ident\"" >&2
+    exit 1
+  fi
+  case "$(LC_ALL=C printf '%s' "$ident")" in
+    ''|*[!a-z0-9_]*|[0-9]*)
+      echo "Error: Invalid PostgreSQL identifier: \"$ident\"" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [ "$OWNER_ROLE" = "$MIGRATOR_ROLE" ] || [ "$OWNER_ROLE" = "$APP_ROLE" ] || [ "$MIGRATOR_ROLE" = "$APP_ROLE" ]; then
+  echo "Error: DB_OWNER_ROLE, MIGRATOR_USER, and APP_USER must be pairwise distinct." >&2
+  exit 1
+fi
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'EOSQL'
 \getenv owner_role OWNER_ROLE

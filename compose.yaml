@@ -26,6 +26,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-storefront}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env before starting postgres}
       # Optional on fresh DB init; for existing volumes run `npm run db:init-roles --workspace=server`.
+      DB_OWNER_ROLE: ${DB_OWNER_ROLE:-storefront_owner}
       MIGRATOR_USER: ${MIGRATOR_USER:-migrator}
       MIGRATOR_PASSWORD: ${MIGRATOR_PASSWORD:-}
       APP_USER: ${APP_USER:-app_user}

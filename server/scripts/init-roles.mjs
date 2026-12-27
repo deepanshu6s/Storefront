@@ -32,8 +32,10 @@ function loadEnvIfPresent() {
 loadEnvIfPresent();
 
 function quoteIdent(ident) {
-  if (!/^[a-z_][a-z0-9_]*$/.test(ident)) {
-    throw new Error(`Invalid PostgreSQL identifier: "${ident}"`);
+  if (!/^[a-z_][a-z0-9_]*$/.test(ident) || Buffer.byteLength(ident, 'utf8') > 63) {
+    throw new Error(
+      `Invalid PostgreSQL identifier (must match [a-z_][a-z0-9_]*, <= 63 bytes): "${ident}"`,
+    );
   }
   return `"${ident}"`;
 }
@@ -55,9 +57,16 @@ function resolveBootstrapUrl() {
   return `postgresql://${user}:${encodeURIComponent(password)}@${host}:${port}/${db}`;
 }
 
-const ownerRole = 'storefront_owner';
+const ownerRole = process.env.DB_OWNER_ROLE?.trim() || 'storefront_owner';
 const migratorRole = process.env.MIGRATOR_USER?.trim() || 'migrator';
 const appUserRole = process.env.APP_USER?.trim() || 'app_user';
+// Validate all role identifiers strictly and enforce pairwise distinctness before any DDL.
+quoteIdent(ownerRole);
+quoteIdent(migratorRole);
+quoteIdent(appUserRole);
+if (ownerRole === migratorRole || ownerRole === appUserRole || migratorRole === appUserRole) {
+  throw new Error('DB_OWNER_ROLE, MIGRATOR_USER, and APP_USER must be pairwise distinct.');
+}
 const migratorPassword = process.env.MIGRATOR_PASSWORD;
 const appUserPassword = process.env.APP_USER_PASSWORD;
 
@@ -84,8 +93,10 @@ const APPEND_ONLY_TABLES = ['audit_logs', 'inventory_movements', 'vendor_ledger_
 
 async function main() {
   await client.connect();
+  let inTx = false;
   try {
     await client.query('BEGIN');
+    inTx = true;
 
     // 1. Create or enforce non-login schema owner role (standalone DDL — no password in DO $$).
     const ownerExists = await client.query(`SELECT 1 FROM pg_roles WHERE rolname = $1`, [
@@ -169,11 +180,22 @@ async function main() {
       );
     }
 
+    const viewsRes = await client.query(`
+      SELECT viewname
+      FROM pg_views
+      WHERE schemaname = 'public'
+    `);
+    for (const row of viewsRes.rows) {
+      await client.query(
+        `ALTER VIEW public.${quoteIdent(row.viewname)} OWNER TO ${quoteIdent(ownerRole)}`,
+      );
+    }
+
     const funcsRes = await client.query(`
-      SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args
+      SELECT p.proname, p.prokind, pg_get_function_identity_arguments(p.oid) AS args
       FROM pg_proc p
       JOIN pg_namespace n ON n.oid = p.pronamespace
-      WHERE n.nspname = 'public' AND p.prokind = 'f'
+      WHERE n.nspname = 'public' AND p.prokind IN ('f', 'p')
         AND NOT EXISTS (
           SELECT 1 FROM pg_depend d
           WHERE d.classid = 'pg_proc'::regclass
@@ -182,8 +204,9 @@ async function main() {
         )
     `);
     for (const row of funcsRes.rows) {
+      const kind = row.prokind === 'p' ? 'PROCEDURE' : 'FUNCTION';
       await client.query(
-        `ALTER FUNCTION public.${quoteIdent(row.proname)}(${row.args}) OWNER TO ${quoteIdent(ownerRole)}`,
+        `ALTER ${kind} public.${quoteIdent(row.proname)}(${row.args}) OWNER TO ${quoteIdent(ownerRole)}`,
       );
     }
 
@@ -234,11 +257,14 @@ async function main() {
 
     // Ensure bootstrap admin retains visibility only; commit idempotent role configuration.
     await client.query('COMMIT');
+    inTx = false;
     process.stdout.write(
       `Roles configured cleanly: owner=${ownerRole}, migrator=${migratorRole}, runtime=${appUserRole}\n`,
     );
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (inTx) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
     throw err;
   } finally {
     await client.end();

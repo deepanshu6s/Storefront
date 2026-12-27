@@ -55,12 +55,14 @@ const operator = parseArg('operator');
 const authorizedBy = parseArg('authorized-by');
 const reason = parseArg('reason');
 const expectedCountRaw = parseArg('expected-count');
-if (expectedCountRaw === '') {
-  throw new Error('Provide --expected-count=<integer> explicitly (0 for initial bootstrap).');
+if (!/^\d+$/.test(expectedCountRaw)) {
+  throw new Error(
+    'Provide --expected-count=<non-negative integer> explicitly (0 for initial bootstrap).',
+  );
 }
 const expectedCount = Number(expectedCountRaw);
 const ownerRole = process.env.DB_OWNER_ROLE?.trim() || 'storefront_owner';
-if (!/^[a-z_][a-z0-9_]*$/.test(ownerRole)) {
+if (!/^[a-z_][a-z0-9_]*$/.test(ownerRole) || Buffer.byteLength(ownerRole, 'utf8') > 63) {
   throw new Error(`Invalid DB_OWNER_ROLE identifier: "${ownerRole}"`);
 }
 const password = process.env.BOOTSTRAP_ADMIN_PASSWORD ?? '';
@@ -69,7 +71,7 @@ const migrationUrl = process.env.MIGRATION_DATABASE_URL?.trim();
 if (!migrationUrl) {
   throw new Error('Set MIGRATION_DATABASE_URL (migrator credentials).');
 }
-if (!email || !email.includes('@')) {
+if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
   throw new Error('Provide --email=<valid email>.');
 }
 if (!fullName) {
@@ -90,9 +92,17 @@ if (codePoints < 15 || byteLength > 512) {
   );
 }
 const loweredPw = normalizedPassword.toLowerCase();
+// Synced with server/src/shared/passwordBlocklist.ts (storefront-local-blocklist-v1).
+// Deliberately does NOT expose --reset-password; rotate compromised credentials separately.
 const BLOCKED_BOOTSTRAP_PASSWORDS = new Set([
   '123456789012345',
   '1234567890123456',
+  '0123456789012345',
+  '123456789123456',
+  '123123123123123',
+  '111111111111111',
+  '000000000000000',
+  '999999999999999',
   'password1234567',
   'password12345678',
   'passwordpassword',
@@ -100,14 +110,41 @@ const BLOCKED_BOOTSTRAP_PASSWORDS = new Set([
   'qwertyuiopasdfg',
   'qwertyuiopasdfgh',
   'qwertyuiopasdfghjkl',
+  'qwerty123456789',
+  'qwerty1234567890',
+  'asdfghjklzxcvbn',
+  'zxcvbnmasdfghjk',
+  'letmein12345678',
+  'letmeinletmein1',
+  'welcome12345678',
+  'welcome123456789',
   'admin1234567890',
   'administrator12',
   'administrator123',
   'changeme1234567',
   'changeme12345678',
+  'trustno1trustno1',
+  'iloveyouiloveyou',
+  'iloveyou1234567',
+  'princess1234567',
+  'football1234567',
+  'baseball1234567',
+  'sunshine1234567',
+  'superman1234567',
+  'monkey123456789',
+  'dragon123456789',
+  'master123456789',
+  'india1234567890',
   'storefront12345',
   'storefrontadmin',
   'storefrontpassword',
+  'thisismypassword',
+  'mysecretpassword',
+  'newpassword1234',
+  'temp12345678901',
+  'abc123abc123abc',
+  'abcdefghijklmnop',
+  'abcdefghijklmno',
 ]);
 if (
   BLOCKED_BOOTSTRAP_PASSWORDS.has(loweredPw) ||
@@ -148,6 +185,7 @@ const client = new pg.Client({ connectionString: migrationUrl, ...(ssl ? { ssl }
 
 async function main() {
   await client.connect();
+  let inTx = false;
   try {
     await client.query(`SET ROLE "${ownerRole}"`);
     const who = await client.query(`SELECT current_user`);
@@ -157,6 +195,7 @@ async function main() {
       );
     }
     await client.query('BEGIN');
+    inTx = true;
     await client.query(`SELECT pg_advisory_xact_lock($1)`, [SUPER_ADMIN_LOCK_KEY]);
 
     const countRes = await client.query(
@@ -229,9 +268,12 @@ async function main() {
     );
 
     await client.query('COMMIT');
+    inTx = false;
     process.stdout.write(`${action}: userId=${userId}, operator=${operator}\n`);
   } catch (err) {
-    await client.query('ROLLBACK');
+    if (inTx) {
+      await client.query('ROLLBACK').catch(() => {});
+    }
     throw err;
   } finally {
     await client.end();
